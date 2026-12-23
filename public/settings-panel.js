@@ -317,6 +317,16 @@
 
         <div class="settings-field">
           <div class="settings-field-info">
+            <span class="settings-label">Reopen sessions on start</span>
+            <div class="settings-description">Resume the sessions that were open when Switchboard was closed</div>
+          </div>
+          <div class="settings-field-control">
+            <label class="settings-toggle"><input type="checkbox" id="sv-reopen-sessions" ${current.reopenSessions !== false ? 'checked' : ''}><span class="settings-toggle-slider"></span></label>
+          </div>
+        </div>
+
+        <div class="settings-field">
+          <div class="settings-field-info">
             <span class="settings-label">Terminal Theme</span>
             <div class="settings-description">Color theme for terminal sessions</div>
           </div>
@@ -550,6 +560,7 @@
         settings.sessionMaxAgeDays = parseInt(settingsViewerBody.querySelector('#sv-max-age').value) || 3;
         settings.terminalTheme = settingsViewerBody.querySelector('#sv-terminal-theme').value || 'switchboard';
         settings.mcpEmulation = settingsViewerBody.querySelector('#sv-mcp-emulation').checked;
+        settings.reopenSessions = settingsViewerBody.querySelector('#sv-reopen-sessions').checked;
         settings.shellProfile = settingsViewerBody.querySelector('#sv-shell-profile').value || 'auto';
 
         // Voice (whisper) settings — collect from the mounted sub-panel if present.

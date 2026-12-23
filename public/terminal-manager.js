@@ -595,6 +595,9 @@ function createTerminalEntry(session) {
     getSession: () => entry.session, ...linkActions,
   });
   const fileLinkRegistration = terminal.registerLinkProvider(fileLinks);
+  const markHistory = () => container.classList.toggle('has-history', terminal.buffer.active.baseY > 0);
+  terminal.onWriteParsed(markHistory);
+  terminal.buffer.onBufferChange(markHistory);
   const linkScroll = terminal.onScroll(linkHandler.leave);
   const linkResize = terminal.onResize(linkHandler.leave);
   container.addEventListener('mouseleave', linkHandler.leave);

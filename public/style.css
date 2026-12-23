@@ -1498,27 +1498,11 @@ body { display: flex; flex-direction: column; }
   outline-offset: -2px;
 }
 
-/* Prevent terminal content from rendering under xterm's scrollbar */
-.terminal-container .xterm-viewport {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(255,255,255,0.1) transparent;
-}
-
-.terminal-container .xterm-viewport::-webkit-scrollbar {
-  width: 8px;
-}
-
-.terminal-container .xterm-viewport::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.terminal-container .xterm-viewport::-webkit-scrollbar-thumb {
-  background: rgba(255,255,255,0.08);
-  border-radius: 4px;
-}
-
-.terminal-container .xterm-viewport::-webkit-scrollbar-thumb:hover {
-  background: rgba(255,255,255,0.15);
+/* xterm shows its scroll bar only under the pointer. Keep it in view while
+   there is history to scroll to. */
+.terminal-container.has-history .xterm-scrollable-element > .scrollbar.vertical {
+  opacity: 1 !important;
+  pointer-events: auto;
 }
 
 .cm-editor:focus {

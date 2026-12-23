@@ -964,6 +964,26 @@ async function restorePersistedTerminalProcesses() {
   }
 }
 
+/**
+ * Resume the CLI sessions that were open when the app was closed, in the
+ * background. One after the other: each starts a CLI.
+ */
+async function reopenSessions(saved) {
+  for (const { sessionId } of saved || []) {
+    const session = sessionMap.get(sessionId);
+    // Without a transcript there is nothing to resume.
+    if (!session || session.archived || openSessions.has(sessionId)) continue;
+    try { await openSession(session, undefined, { show: false }); } catch (err) { console.error('[sessions] could not reopen', sessionId, err); }
+    const entry = openSessions.get(sessionId);
+    if (gridViewActive && entry && !entry.closed && !gridCards.has(sessionId)) {
+      wrapInGridCard(sessionId);
+      fitAndScroll(entry);
+      gridViewerCount.textContent = gridCards.size + ' session' + (gridCards.size !== 1 ? 's' : '');
+    }
+  }
+  await window.api.sessionsReopened().catch(() => {});
+}
+
 async function loadProjects({ resort = false, reason = 'project' } = {}) {
   const wasEmpty = cachedProjects.length === 0;
   if (wasEmpty) {
@@ -1180,7 +1200,7 @@ async function unarchiveSessionBeforeOpen(session) {
   return true;
 }
 
-async function openSession(session, customOptions) {
+async function openSession(session, customOptions, { show = true } = {}) {
   if (!await unarchiveSessionBeforeOpen(session)) return;
 
   const { sessionId, projectPath } = session;
@@ -1236,7 +1256,7 @@ async function openSession(session, customOptions) {
   const pending = pendingSessions.get(sessionId);
   if (pending) pending.exited = false;
 
-  showSession(sessionId);
+  if (show) showSession(sessionId);
   pollActiveSessions();
 }
 
@@ -1502,16 +1522,22 @@ loadProjects().then(async () => {
   // Restore the active session after a renderer reload or full app restart.
   // Raw terminals were reopened above but deliberately left hidden until this
   // point, so an already-open entry still needs showSession().
+  const saved = await window.api.sessionsToReopen().catch(() => null);
+  const live = await window.api.getActiveSessions().catch(() => []);
   if (activeSessionId) {
     const session = sessionMap.get(activeSessionId);
-    if (session?.archived) {
+    // The page's own note lags behind a crash and may name a session that was
+    // stopped since. Resume it only if it was still open.
+    const wasOpen = !saved || session?.type === 'terminal' || live.includes(activeSessionId) || saved.some(s => s.sessionId === activeSessionId);
+    if (session?.archived || !wasOpen) {
       setActiveSession(null);
     } else if (session) {
       if (openSessions.has(activeSessionId)) showSession(activeSessionId);
-      else openSession(session);
+      else await openSession(session);
     }
     else setActiveSession(null);
   }
+  await reopenSessions(saved);
 });
 
 // Live-reload sidebar when filesystem changes are detected

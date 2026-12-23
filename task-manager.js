@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const pty = require('node-pty');
+const { spawnPty } = require('./pty-host');
 
 const { loadProjectTasks, resolveTaskGraph, taskFileForWorkspace } = require('./task-config');
 const {
@@ -20,7 +21,7 @@ function taskKey(projectPath, label) {
 function createTaskManager(options) {
   const runs = new Map();
   const watchers = new Map();
-  const spawnPty = options.pty || pty;
+  const ptyModule = options.pty || pty;
   const loadTasks = options.loadProjectTasks || loadProjectTasks;
   const baseEnv = options.baseEnv || process.env;
   const logger = options.log || console;
@@ -181,7 +182,7 @@ function createTaskManager(options) {
     try {
       const spec = spawnSpec(task, run.projectPath);
       logger.info(`[task] ${task.label}: ${spec.executable} ${spec.args.join(' ')}`);
-      run.process = spawnPty.spawn(spec.executable, spec.args, {
+      run.process = spawnPty(ptyModule, spec.executable, spec.args, {
         name: 'xterm-256color',
         cols: 120,
         rows: 30,
