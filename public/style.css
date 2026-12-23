@@ -8631,3 +8631,19 @@ body.theme-light .session-item.needs-attention .session-status-dot.running {
    readable at a glance. */
 .session-status-dot { width: 9px; height: 9px; right: -4px; bottom: -3px; }
 .session-item.cli-busy:not(.needs-attention) .session-mark::after { border-width: 2px; inset: -4px; }
+
+/* --- Launch targets --- */
+.profile-run-controls { display: flex; flex-wrap: wrap; gap: 8px; }
+.profile-run-controls .profile-model { flex: 1 1 200px; width: auto; }
+.profile-run-controls select { flex: 0 0 auto; }
+.new-session-popover { max-height: calc(100vh - 16px); overflow-y: auto; }
+.handoff-dialog { max-width: 520px; }
+.handoff-note { width: 100%; margin: 12px 0; resize: vertical; }
+.session-item.is-pi .session-mark-icon,
+.pane-cli-icon.is-pi,
+.pi-icon { color: #7aa2ff; }
+.profiles-dialog .profile-row-meta,
+.profile-preset-row .profile-row-meta { flex: 1; min-width: 0; }
+.profiles-dialog .profile-row-icon { flex: none; margin-right: 12px; }
+#global-profiles-btn { background: none; border: 0; padding: 6px; border-radius: 6px; color: inherit; opacity: .7; cursor: pointer; }
+#global-profiles-btn:hover { background: rgba(128, 136, 255, .12); opacity: 1; }

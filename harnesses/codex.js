@@ -690,6 +690,11 @@ function readHeadlessEvent(event, result) {
   if (event.type === 'error' && !result.complete) result.error = event.message || 'codex reported an error';
 }
 
+/** Rollouts sit at <YYYY>/<MM>/<DD>/<file>. */
+function watchedFolder(parts) {
+  return parts.length < 4 ? null : parts.slice(0, 3).join('/');
+}
+
 /** Find a rollout by session id: the file name ends in it. Newest date first. */
 function findTranscript(sessionId) {
   const suffix = `-${sessionId}.jsonl`;
@@ -717,7 +722,7 @@ function readUsage(filePath) {
 }
 
 module.exports = {
-  buildHeadlessArgs, readHeadlessEvent, findTranscript, readUsage,
+  buildHeadlessArgs, readHeadlessEvent, findTranscript, readUsage, watchedFolder,
   id, label, binary, folderPrefix, groupsByProject,
   titleIndexPath, readSessionTitles,
   parseTitleState, classifyNotification,

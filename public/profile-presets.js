@@ -16,6 +16,18 @@
 (function () {
   const PROFILE_PRESETS = [
     {
+      key: 'fable', name: 'Claude Fable', harness: 'claude', model: 'fable', icon: 'anthropic', env: {},
+      summary: 'Claude Code on Fable with your Claude login. A strong planner or orchestrator.',
+    },
+    {
+      key: 'opus', name: 'Claude Opus', harness: 'claude', model: 'opus', icon: 'anthropic', env: {},
+      summary: 'Claude Code on Opus with your Claude login. A strong orchestrator or reviewer.',
+    },
+    {
+      key: 'deepseek-pi', name: 'DeepSeek Flash (Pi)', harness: 'pi', model: 'deepseek/deepseek-flash', thinking: 'high', icon: 'deepseek', env: {},
+      summary: 'Pi on DeepSeek Flash. A cheap, fast thinker.', tokenEnvHint: 'DEEPSEEK_API_KEY',
+    },
+    {
       key: 'anthropic',
       name: 'Anthropic (Claude Code default)',
       summary: 'Pass-through profile — uses Anthropic with $ANTHROPIC_API_KEY from your host env.',
@@ -43,8 +55,8 @@
         ANTHROPIC_MODEL: 'deepseek-v4-pro',
         ANTHROPIC_DEFAULT_OPUS_MODEL: 'deepseek-v4-pro',
         ANTHROPIC_DEFAULT_SONNET_MODEL: 'deepseek-v4-pro',
-        ANTHROPIC_DEFAULT_HAIKU_MODEL: 'deepseek-v4-flash',
-        CLAUDE_CODE_SUBAGENT_MODEL: 'deepseek-v4-flash',
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: 'deepseek-flash',
+        CLAUDE_CODE_SUBAGENT_MODEL: 'deepseek-flash',
         CLAUDE_CODE_EFFORT_LEVEL: 'max',
         // Override metadata.user_id with a clean static value. DeepSeek's
         // Anthropic-compat endpoint validates user_id against the regex
@@ -113,5 +125,24 @@
     },
   ];
 
+  /** Templates for the models in Pi's models.json. A local one is offered under Claude Code too. */
+  function piTargetPresets(models) {
+    return models.flatMap(m => {
+      const where = m.local ? 'local' : 'remote';
+      const out = [{ key: `pi-${m.model}`, name: `${m.id} (Pi)`, harness: 'pi', model: m.model, env: {}, summary: `Pi on ${m.model}, ${where}.` }];
+      if (m.local) out.push({
+        key: `claude-${m.model}`, name: `${m.id} (Claude Code)`, harness: 'claude', model: m.id,
+        summary: 'Claude Code on the same local server. It must offer the Anthropic /v1/messages API.',
+        env: {
+          ANTHROPIC_BASE_URL: m.baseUrl.replace(/\/v1\/?$/, ''), ANTHROPIC_AUTH_TOKEN: 'local', ANTHROPIC_API_KEY: '',
+          ANTHROPIC_DEFAULT_OPUS_MODEL: m.id, ANTHROPIC_DEFAULT_SONNET_MODEL: m.id, ANTHROPIC_DEFAULT_HAIKU_MODEL: m.id,
+          CLAUDE_CODE_SUBAGENT_MODEL: m.id, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: '1',
+        },
+      });
+      return out;
+    });
+  }
+
+  window.piTargetPresets = piTargetPresets;
   window.PROFILE_PRESETS = PROFILE_PRESETS;
 })();

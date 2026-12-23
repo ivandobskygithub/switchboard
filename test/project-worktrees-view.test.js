@@ -19,6 +19,7 @@ function loadContext(extra = {}) {
     formatDate: () => '2d ago',
     PICONS: new Proxy({}, { get: (_t, name) => icon(name) }),
     ICONS: new Proxy({}, { get: (_t, name) => icon(name) }),
+    cliMenuItems: (fn, { suffix = '' } = {}) => ['Claude', 'Codex', 'Pi'].map(l => ({ label: l + suffix, onClick: () => fn(l.toLowerCase()) })),
     ...extra,
   });
   vm.runInContext(source, context);

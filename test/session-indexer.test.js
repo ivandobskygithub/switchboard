@@ -1,3 +1,5 @@
+// Keep the machine's own Pi sessions out of the counts below.
+process.env.PI_CODING_AGENT_DIR = require('path').join(require('os').tmpdir(), 'sb-no-pi');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');

@@ -62,6 +62,14 @@ contextBridge.exposeInMainWorld('api', {
     setDefault: (id) => ipcRenderer.invoke('profiles:set-default', id),
   },
 
+  // Switchboard's own session records, linked to every CLI's transcripts.
+  store: {
+    list: (filter) => ipcRenderer.invoke('store:list', filter),
+    get: (id) => ipcRenderer.invoke('store:get', id),
+  },
+  handoffSession: (sessionId, opts) => ipcRenderer.invoke('session-handoff', sessionId, opts),
+  getPiModels: () => ipcRenderer.invoke('get-pi-models'),
+
   // Map of sessionId → profileId. Populated at session spawn; renderer reads
   // the whole map at startup to drive sidebar icon badges.
   sessionProfiles: {

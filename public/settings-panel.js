@@ -90,6 +90,9 @@
     const codexSandboxValue = fieldValue('codexSandbox', '');
     const codexApprovalValue = fieldValue('codexApproval', '');
     const codexModelValue = fieldValue('codexModel', '');
+    const piModelValue = fieldValue('piModel', '');
+    const piThinkingValue = fieldValue('piThinking', '');
+    const piTrustValue = fieldValue('piTrust', '');
     const worktreeValue = fieldValue('worktree', false);
     const worktreeNameValue = fieldValue('worktreeName', '');
     const chromeValue = fieldValue('chrome', false);
@@ -245,6 +248,49 @@
           </div>
           <div class="settings-field-control">
             <input type="text" class="settings-input" id="sv-codex-model" placeholder="default" value="${escapeHtml(codexModelValue)}" ${fieldDisabled('codexModel')} style="width:140px">
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <div class="settings-section-title">Pi Options</div>
+
+        <div class="settings-field">
+          <div class="settings-field-info">
+            <div class="settings-field-header">
+              <span class="settings-label">Model</span>
+              ${useGlobalCheckbox('piModel')}
+            </div>
+            <div class="settings-description">As <code>provider/model</code>; blank uses Pi's default</div>
+          </div>
+          <div class="settings-field-control">
+            <input type="text" class="settings-input" id="sv-pi-model" placeholder="default" value="${escapeHtml(piModelValue)}" ${fieldDisabled('piModel')} style="width:220px">
+          </div>
+        </div>
+
+        <div class="settings-field">
+          <div class="settings-field-info">
+            <div class="settings-field-header">
+              <span class="settings-label">Thinking</span>
+              ${useGlobalCheckbox('piThinking')}
+            </div>
+            <div class="settings-description">How much the model reasons before it answers</div>
+          </div>
+          <div class="settings-field-control">
+            <select class="settings-select" id="sv-pi-thinking" ${fieldDisabled('piThinking')}>${SessionConfig.PI_THINKING.map(m => `<option value="${m.value}" ${piThinkingValue === m.value ? 'selected' : ''}>${escapeHtml(m.label)}</option>`).join('')}</select>
+          </div>
+        </div>
+
+        <div class="settings-field">
+          <div class="settings-field-info">
+            <div class="settings-field-header">
+              <span class="settings-label">Project Trust</span>
+              ${useGlobalCheckbox('piTrust')}
+            </div>
+            <div class="settings-description">Whether Pi loads a project's own settings and extensions</div>
+          </div>
+          <div class="settings-field-control">
+            <select class="settings-select" id="sv-pi-trust" ${fieldDisabled('piTrust')}>${SessionConfig.PI_TRUST.map(m => `<option value="${m.value}" ${piTrustValue === m.value ? 'selected' : ''}>${escapeHtml(m.label)}</option>`).join('')}</select>
           </div>
         </div>
       </div>
@@ -432,6 +478,9 @@
           codexSandbox: 'sv-codex-sandbox',
           codexApproval: 'sv-codex-approval',
           codexModel: 'sv-codex-model',
+          piModel: 'sv-pi-model',
+          piThinking: 'sv-pi-thinking',
+          piTrust: 'sv-pi-trust',
         };
         const input = settingsViewerBody.querySelector('#' + fieldMap[field]);
         if (input) input.disabled = cb.checked;
@@ -468,6 +517,9 @@
               codexSandbox: () => settingsViewerBody.querySelector('#sv-codex-sandbox').value,
               codexApproval: () => settingsViewerBody.querySelector('#sv-codex-approval').value,
               codexModel: () => settingsViewerBody.querySelector('#sv-codex-model').value.trim(),
+              piModel: () => settingsViewerBody.querySelector('#sv-pi-model').value.trim(),
+              piThinking: () => settingsViewerBody.querySelector('#sv-pi-thinking').value,
+              piTrust: () => settingsViewerBody.querySelector('#sv-pi-trust').value,
             };
             if (fieldMap[field]) settings[field] = fieldMap[field]();
           }
@@ -483,6 +535,9 @@
         settings.codexSandbox = settingsViewerBody.querySelector('#sv-codex-sandbox').value;
         settings.codexApproval = settingsViewerBody.querySelector('#sv-codex-approval').value;
         settings.codexModel = settingsViewerBody.querySelector('#sv-codex-model').value.trim();
+        settings.piModel = settingsViewerBody.querySelector('#sv-pi-model').value.trim();
+        settings.piThinking = settingsViewerBody.querySelector('#sv-pi-thinking').value;
+        settings.piTrust = settingsViewerBody.querySelector('#sv-pi-trust').value;
         // Store the disabled set rather than the enabled one, so a CLI added in
         // a later version is on by default instead of silently missing.
         // Includes locked and unavailable toggles: `disabled` only stops the
@@ -535,6 +590,7 @@
       }
 
       await window.api.setSetting(settingsKey, settings);
+      if (!isProject) await refreshClis();
 
       // Update visibleSessionCount, sessionMaxAgeDays, and theme
       if (!isProject) {

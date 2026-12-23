@@ -13,11 +13,20 @@
       return field.choices.map(c => `<button type="button" class="permission-option${!values.dangerouslySkipPermissions && values[field.key] === c.value ? ' selected' : ''}" data-permission="${esc(c.value ?? '')}"><span class="perm-name">${esc(c.label)}</span><span class="perm-desc">${esc(c.desc)}</span></button>`).join('') +
         `<button type="button" class="permission-option dangerous${values.dangerouslySkipPermissions ? ' selected' : ''}" data-permission="dangerous-skip"><span class="perm-name">Dangerous Skip</span><span class="perm-desc">Skip all permission prompts</span></button>`;
     }
+    // Targets of this CLI. One that was deleted stays visible, so a schedule
+    // that depends on it does not quietly run on something else.
+    function targetOptions(field) {
+      const list = Object.values(root._profilesById || {}).filter(p => (p.harness || 'claude') === runtime);
+      const choices = [{ id: '', name: resume ? 'Same as last time' : 'Default' }, { id: 'none', name: 'None' }, ...list];
+      if (values[field.key] && !choices.some(p => p.id === values[field.key])) choices.push({ id: values[field.key], name: 'Deleted target' });
+      return choices.map(p => `<option value="${esc(p.id)}" ${p.id === values[field.key] ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
+    }
     function control(field) {
       const value = values[field.key];
       if (field.type === 'permission') return `<div class="permission-grid">${permissionButtons(field)}</div>`;
       if (field.type === 'boolean') return `<label class="settings-toggle"><input type="checkbox" data-config-input ${value ? 'checked' : ''} aria-label="${esc(field.label)}"><span class="settings-toggle-slider"></span></label>`;
       if (field.type === 'select') return `<select class="settings-select" data-config-input aria-label="${esc(field.label)}">${field.choices.map(c => `<option value="${esc(c.value)}" ${c.value === value ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}</select>`;
+      if (field.type === 'target') return `<select class="settings-select" data-config-input aria-label="${esc(field.label)}">${targetOptions(field)}</select>`;
       if (field.type === 'textarea') return `<textarea class="settings-input" rows="3" data-config-input aria-label="${esc(field.label)}">${esc(value)}</textarea>`;
       // Suggestions offer known names without limiting the field to them.
       const suggest = field.suggestions || field.catalog;
@@ -82,6 +91,13 @@
     // disabled, and a selection it does not support goes back to Default with a
     // note saying why. Without the catalog (codex never fetched it), or for a
     // model it does not list, every level stays available.
+    const piField = fields.find(f => f.catalog === 'pi');
+    if (piField && root.api?.getPiModels) {
+      root.api.getPiModels().then(models => {
+        const datalist = container.querySelector(`#${CSS.escape(listId(piField))}`);
+        if (datalist) datalist.replaceChildren(...(models || []).map(m => new Option(m.local ? 'local' : '', m.model)));
+      }).catch(() => {});
+    }
     const catalogField = fields.find(f => f.catalog === 'codex');
     const effortFields = fields.filter(f => f.modelField);
     if (catalogField && effortFields.length && root.api?.getCodexModels) {

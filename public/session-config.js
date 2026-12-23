@@ -28,6 +28,14 @@
     { value: 'high', label: 'High' }, { value: 'xhigh', label: 'Extra High' }, { value: 'max', label: 'Max' },
   ];
   const CODEX_EFFORTS = [...CLAUDE_EFFORTS, { value: 'ultra', label: 'Ultra' }];
+  const PI_THINKING = [
+    { value: '', label: 'Default' }, { value: 'off', label: 'Off' }, { value: 'minimal', label: 'Minimal' }, ...CLAUDE_EFFORTS.slice(1),
+  ];
+  const PI_TRUST = [
+    { value: '', label: 'Ask', desc: "Pi asks when a project has resources of its own" },
+    { value: 'approve', label: 'Trust', desc: "Load the project's .pi settings and extensions" },
+    { value: 'no-approve', label: "Don't trust", desc: "Ignore the project's .pi settings and extensions" },
+  ];
   const FIELDS = {
     claude: [
       { key: 'permissionMode', label: 'Permission Mode', type: 'permission', default: null, choices: PERMISSION_MODES },
@@ -50,14 +58,23 @@
       { key: 'codexEffort', label: 'Reasoning Effort', type: 'select', default: '', more: true, choices: CODEX_EFFORTS, modelField: 'codexModel', description: "Default uses Codex's own setting" },
       { key: 'dangerouslySkipPermissions', label: 'Bypass Approvals and Sandbox', type: 'boolean', default: false, description: 'Disables permission prompts and sandbox restrictions' },
     ],
+    // Pi runs tools without asking; what it may use is chosen up front.
+    pi: [
+      { key: 'piModel', label: 'Model', type: 'text', default: '', placeholder: 'provider/model', catalog: 'pi', description: "Blank uses Pi's default. For example basalt/qwen4 or deepseek/deepseek-flash" },
+      { key: 'piThinking', label: 'Thinking', type: 'select', default: '', choices: PI_THINKING, description: "Default uses Pi's own setting" },
+      { key: 'piTools', label: 'Tools', type: 'text', default: '', more: true, wide: true, placeholder: 'read,grep,find,ls', description: 'Only these tools (comma-separated). Pi does not ask before using a tool' },
+      { key: 'piTrust', label: 'Project Trust', type: 'select', default: '', more: true, choices: PI_TRUST, description: "Whether to load the project's own Pi resources" },
+      { key: 'appendSystemPrompt', label: 'Additional System Prompt', type: 'textarea', default: '', more: true, wide: true, description: 'Instructions appended to Pi’s system prompt' },
+    ],
   };
   const COMMON_FIELDS = [
+    { key: 'profileId', label: 'Launch Target', type: 'target', default: '', description: 'Its model and thinking level replace the ones below' },
     { key: 'preLaunchCmd', label: 'Pre-launch Command', type: 'text', default: '', more: true, wide: true, placeholder: 'e.g. aws-vault exec profile --', description: 'Prepended to the CLI command' },
     { key: 'addDirs', label: 'Additional Directories', type: 'text', default: '', more: true, wide: true, placeholder: '/path/to/dir1, /path/to/dir2', description: 'Extra directories (comma-separated). Project attachments are included automatically.' },
   ];
   const own = (o, key) => Object.prototype.hasOwnProperty.call(o || {}, key);
   const isObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
-  function fieldsFor(runtime) { return [...(FIELDS[runtime] || []), ...COMMON_FIELDS]; }
+  function fieldsFor(runtime) { return [...COMMON_FIELDS.slice(0, 1), ...(FIELDS[runtime] || []), ...COMMON_FIELDS.slice(1)]; }
 
   /**
    * Keys of the optional fields (more: true) that wait behind "More options":
@@ -115,7 +132,7 @@
     return normalizeOverrides(runtime, out);
   }
 
-  const api = { PERMISSION_MODES, CODEX_SANDBOX_MODES, CODEX_APPROVAL_POLICIES, CLAUDE_EFFORTS, CODEX_EFFORTS, FIELDS, COMMON_FIELDS,
+  const api = { PERMISSION_MODES, PI_THINKING, PI_TRUST, CODEX_SANDBOX_MODES, CODEX_APPROVAL_POLICIES, CLAUDE_EFFORTS, CODEX_EFFORTS, FIELDS, COMMON_FIELDS,
     fieldsFor, fieldsBehindMore, normalizeOverrides, normalizeByCli, resolveOptions, own };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.SessionConfig = api;

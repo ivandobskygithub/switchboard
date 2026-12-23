@@ -19,6 +19,7 @@ const WT_START_OPTIONS = [
   ['none', 'Nothing'],
   ['claude', 'A Claude session'],
   ['codex', 'A Codex session'],
+  ['pi', 'A Pi session'],
   ['terminal', 'A terminal'],
 ];
 
@@ -504,12 +505,10 @@ async function wtStartSession(project, wt, runtime) {
 
 function wtSessionMenuItems(project, wt) {
   return [
-    { label: 'Claude', icon: ICONS.claude(14), onClick: () => wtStartSession(project, wt, 'claude') },
-    { label: 'Codex', icon: ICONS.codex(14, 'codex-icon'), onClick: () => wtStartSession(project, wt, 'codex') },
+    ...cliMenuItems(runtime => wtStartSession(project, wt, runtime)),
     { label: 'Terminal', icon: ICONS.terminal(14), onClick: () => wtStartSession(project, wt, 'terminal') },
     { sep: true },
-    { label: 'Claude, configure…', muted: true, onClick: () => showNewSessionDialog(wtLaunchTarget(project, wt), 'claude') },
-    { label: 'Codex, configure…', muted: true, onClick: () => showNewSessionDialog(wtLaunchTarget(project, wt), 'codex') },
+    ...cliMenuItems(runtime => showNewSessionDialog(wtLaunchTarget(project, wt), runtime), { suffix: ', configure…', muted: true }),
   ];
 }
 

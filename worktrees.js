@@ -26,7 +26,7 @@ const { resolveShell } = require('./shell-profiles');
 
 const SETTINGS_PREFIX = 'worktrees:';
 const DEFAULT_PATH_TEMPLATE = '$BASE_PATH.worktrees/$REF_NAME';
-const START_OPTIONS = new Set(['none', 'claude', 'codex', 'terminal']);
+const START_OPTIONS = new Set(['none', 'claude', 'codex', 'pi', 'terminal']);
 const SORT_ORDERS = new Set(['default', 'nameAsc', 'nameDesc', 'createdDesc', 'createdAsc']);
 const CREATE_MODES = new Set(['new', 'existing', 'remote', 'detached']);
 const PATTERN_MAX = 50;
@@ -40,7 +40,7 @@ const SCAN_MAX_DIRS = 3000;
 const SCAN_MAX_REPOS = 40;
 const SCAN_SKIP = new Set(['node_modules', 'dist', 'build', 'out', 'vendor', 'target', 'venv', '__pycache__']);
 // Hidden folders are skipped, except the ones tools keep worktrees in.
-const SCAN_HIDDEN = new Set(['.claude', '.codex', '.repos', '.worktrees']);
+const SCAN_HIDDEN = new Set(['.claude', '.codex', '.repos', '.worktrees', '.switchboard']);
 
 // Copying files a fresh checkout lacks (.env, local config).
 const COPY_SKIP_DIRS = new Set(['.git', 'node_modules', '.venv', 'venv', 'vendor', 'dist', 'build']);

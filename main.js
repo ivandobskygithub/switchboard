@@ -1721,6 +1721,7 @@ async function openTerminalImpl(sessionId, projectPath, isNew, sessionOptions) {
       continuesHarness: sessionOptions?.continuesHarness, pid: process.pid,
     }, { continues: sessionOptions?.continues }));
   }
+  if (harness) watchHarnessOnceItExists(harness, session);
   if (session.activity) startTerminalActivitySweep();
 
   // A session launched from a project is filed there. Recorded under whatever
@@ -2460,6 +2461,7 @@ function hasPendingLaunches() {
 // Claude event names <project-folder>/<file>, a codex event names
 // <YYYY>/<MM>/<DD>/<file>. Both end up calling refreshFolder with a folder key.
 const harnessWatchers = [];
+const watchedHarnesses = new Set();
 
 function resolveHarnessFolderPath(folder) {
   const h = getHarnessForFolder(folder);
@@ -2467,17 +2469,39 @@ function resolveHarnessFolderPath(folder) {
 }
 
 function stopHarnessWatchers() {
+  watchedHarnesses.clear();
   while (harnessWatchers.length) {
     try { harnessWatchers.pop().close(); } catch {}
   }
 }
 
+/**
+ * A CLI used for the first time creates its sessions folder only after it was
+ * started, so there was nothing to watch when the app came up. Look for the
+ * folder while the session runs, then watch it and index what is there.
+ */
+function watchHarnessOnceItExists(h, session) {
+  if (!h.folderPrefix || watchedHarnesses.has(h.id)) return;
+  const timer = setInterval(() => {
+    if (session.exited || watchedHarnesses.has(h.id)) { clearInterval(timer); return; }
+    if (!fs.existsSync(h.sessionsRoot())) return;
+    clearInterval(timer);
+    startHarnessWatchers();
+    for (const folder of h.listFolders()) {
+      try { refreshFolder(folder); } catch (err) { log.error('[harness-watch]', folder, err.message); }
+    }
+    notifyRendererProjectsChanged('sessions');
+  }, 1000);
+  timer.unref?.();
+}
+
 function startHarnessWatchers() {
   for (const h of availableHarnesses()) {
     if (!h.folderPrefix) continue; // Claude's root is startProjectsWatcher's job
-    if (!harnessEnabled(h.id)) continue;
+    if (!harnessEnabled(h.id) || watchedHarnesses.has(h.id)) continue;
     const root = h.sessionsRoot();
     if (!fs.existsSync(root)) continue;
+    watchedHarnesses.add(h.id);
 
     const pendingFolders = new Set();
     let debounceTimer = null;
@@ -2508,10 +2532,10 @@ function startHarnessWatchers() {
       const watcher = fs.watch(root, { recursive: true }, (_eventType, filename) => {
         if (!filename) return;
         const parts = filename.split(path.sep);
-        // Transcripts sit at <YYYY>/<MM>/<DD>/<file>; anything shallower is a
-        // directory being created, which the next file event will cover.
-        if (parts.length < 4 || !parts[parts.length - 1].endsWith('.jsonl')) return;
-        pendingFolders.add(h.folderPrefix + parts.slice(0, 3).join('/'));
+        // Null for a directory being created, which the next file event covers.
+        const folder = parts[parts.length - 1].endsWith('.jsonl') ? h.watchedFolder(parts) : null;
+        if (!folder) return;
+        pendingFolders.add(h.folderPrefix + folder);
         if (debounceTimer) clearTimeout(debounceTimer);
         debounceTimer = setTimeout(flush, 500);
       });

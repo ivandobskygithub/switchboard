@@ -31,6 +31,7 @@
 //   buildHeadlessArgs({ sessionId, isNew, options }) → argv for one unattended
 //     run that reads its prompt from stdin and prints JSON events
 //   readHeadlessEvent(event, result)  fold one such event into the result
+//   watchedFolder(parts)       folder key of a transcript from its path below the root
 //   findTranscript(sessionId, cwds?)  transcript path from the id alone, or null
 //   readUsage(file)            { inputTokens, outputTokens, cacheTokens, costUSD, hasCost, found }
 

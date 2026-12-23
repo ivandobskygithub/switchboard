@@ -198,6 +198,72 @@ async function launchTerminalSession(project) {
   pollActiveSessions();
 }
 
+// The CLIs switched on in settings. Menus are built without waiting, so the
+// list is kept here and refreshed when it can have changed.
+let enabledClis = [{ id: 'claude', label: 'Claude' }];
+async function refreshClis() {
+  try {
+    const list = (await window.api.getHarnesses()).filter(h => h.enabled);
+    if (list.length) enabledClis = list;
+  } catch {}
+}
+refreshClis();
+
+/** Menu rows, one per CLI: fn(cliId). */
+function cliMenuItems(fn, { suffix = '', muted = false } = {}) {
+  return enabledClis.map(h => ({
+    label: h.label + suffix, muted, icon: muted ? undefined : harnessIcon(h.id, 14, `${h.id}-icon`), onClick: () => fn(h.id),
+  }));
+}
+
+/** A submenu row with the launch targets: fn(options) gets profileId and runtime. */
+function targetMenuItems(fn) {
+  const on = new Set(enabledClis.map(h => h.id));
+  const list = Object.values(window._profilesById || {}).filter(p => on.has(p.harness || 'claude'));
+  if (!list.length) return [];
+  return [{ label: 'On a launch target', icon: harnessIcon('claude', 14, ''), submenu: list.map(p => ({
+    label: p.name, hint: runtimeLabel(p.harness || 'claude'), icon: profileIconEl(p).innerHTML,
+    onClick: () => fn({ profileId: p.id, runtime: p.harness || 'claude' }),
+  })) }];
+}
+
+/** Carry a session's work over to a target on any CLI. */
+async function continueSessionOn(session, profile) {
+  const note = await showHandoffDialog(session, profile);
+  if (note === null) return;
+  const result = await window.api.handoffSession(session.sessionId, { profileId: profile.id, note });
+  if (!result?.ok) { alert(result?.error || 'The handoff failed.'); return; }
+  const project = { projectPath: result.projectPath, projectId: session.projectId || undefined, trackId: session.trackId || undefined };
+  launchNewSession(project, { ...await resolveDefaultSessionOptions(project), ...result.options });
+}
+
+/** Ask what the next agent should do. Resolves to the text, or null. */
+function showHandoffDialog(session, profile) {
+  return new Promise((resolve) => {
+    const overlay = document.createElement('div');
+    overlay.className = 'new-session-overlay';
+    overlay.innerHTML = `<div class="new-session-dialog handoff-dialog" role="dialog" aria-modal="true">
+      <h3>Continue on ${escapeHtml(profile.name)}</h3>
+      <div class="settings-description">A new ${escapeHtml(runtimeLabel(profile.harness || 'claude'))} session starts with a brief of this one: the request, the files changed and the latest messages. This session stays as it is.</div>
+      <textarea class="settings-input handoff-note" rows="4" placeholder="What should it do next? (optional)" aria-label="What to do next"></textarea>
+      <div class="new-session-actions">
+        <button type="button" class="new-session-cancel-btn">Cancel</button>
+        <button type="button" class="new-session-start-btn">Continue</button>
+      </div></div>`;
+    document.body.appendChild(overlay);
+    const input = overlay.querySelector('.handoff-note');
+    const close = (value) => { overlay.remove(); document.removeEventListener('keydown', onKey); resolve(value); };
+    function onKey(e) {
+      if (e.key === 'Escape') close(null);
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) close(input.value.trim());
+    }
+    document.addEventListener('keydown', onKey);
+    overlay.querySelector('.new-session-cancel-btn').onclick = () => close(null);
+    overlay.querySelector('.new-session-start-btn').onclick = () => close(input.value.trim());
+    input.focus();
+  });
+}
+
 function runtimeLabel(runtime) {
   return { claude: 'Claude', codex: 'Codex', pi: 'Pi' }[runtime] || runtime;
 }
@@ -307,7 +373,8 @@ async function showResumeProfilePopover(session, anchorEl) {
   // Per-profile resume entries. Only targets on the CLI that wrote this
   // transcript can resume it; changing CLI is a handoff, not a resume.
   const sessionRuntime = session.runtime || 'claude';
-  profilesData.profiles = profilesData.profiles.filter(p => (p.harness || 'claude') === sessionRuntime);
+  const allTargets = profilesData.profiles;
+  profilesData.profiles = allTargets.filter(p => (p.harness || 'claude') === sessionRuntime);
   if (profilesData.profiles.length > 0) {
     const sep = document.createElement('div');
     sep.className = 'popover-separator';
@@ -344,6 +411,24 @@ async function showResumeProfilePopover(session, anchorEl) {
       openSession(session, { profileId: 'none' });
     };
     popover.appendChild(noneBtn);
+  }
+
+  // Any target, whichever CLI it runs on: a new session that takes over.
+  const others = allTargets.filter(p => p.id !== lastProfileId);
+  if (others.length) {
+    const sep = document.createElement('div');
+    sep.className = 'popover-separator';
+    sep.textContent = 'Hand over to…';
+    popover.appendChild(sep);
+    for (const profile of others) {
+      const btn = document.createElement('button');
+      btn.className = 'popover-option popover-option-profile popover-option-handoff';
+      btn.appendChild(profileIconEl(profile));
+      btn.appendChild(document.createTextNode(' ' + profile.name));
+      appendTag(btn, runtimeLabel(profile.harness || 'claude'));
+      btn.onclick = () => { popover.remove(); continueSessionOn(session, profile); };
+      popover.appendChild(btn);
+    }
   }
 
   // Bottom entry: full dialog for permission-mode, addDirs etc.

@@ -261,8 +261,7 @@ const PICONS = {
 
 function cliIcon(session, size = 14) {
   if (session.type === 'terminal') return ICONS.terminal(size);
-  if (session.runtime === 'codex') return ICONS.codex(size);
-  return ICONS.claude(size);
+  return harnessIcon(session.runtime, size);
 }
 
 // --- Tree helpers ---
@@ -525,8 +524,7 @@ function trackTagHtml(project, track) {
 
 function cliLabel(session) {
   if (session.type === 'terminal') return 'Terminal';
-  if (session.runtime === 'codex') return 'Codex';
-  return 'Claude';
+  return runtimeLabel(session.runtime || 'claude');
 }
 
 function sessionTitle(session) {
@@ -566,7 +564,7 @@ function buildSessionRow(project, session, { showTrack = true, className = 'pane
   // Started by a scheduled task: which one, and when it fired.
   if (session.scheduleId && typeof scheduleChipHtml === 'function') parts.push(scheduleChipHtml(session));
   // The CLI mark, same as the status bar: the logo says which CLI, no word needed.
-  parts.push(`<span class="pane-cli-icon${session.runtime === 'codex' ? ' is-codex' : ''}${session.type === 'terminal' ? ' is-terminal' : ''}" title="${escapeHtml(cliLabel(session))}">${cliIcon(session, 12)}</span>`);
+  parts.push(`<span class="pane-cli-icon${session.runtime && session.runtime !== 'claude' ? ` is-${session.runtime}` : ''}${session.type === 'terminal' ? ' is-terminal' : ''}" title="${escapeHtml(cliLabel(session))}">${cliIcon(session, 12)}</span>`);
   // The last message's time, the same as the Sessions tab. A session with no
   // transcript yet shows when it started.
   parts.push(`<span>${escapeHtml(formatDate(new Date(session.modified || sessionEventTime(session))))}</span>`);
@@ -1401,7 +1399,7 @@ function buildTrackCard(project, track) {
     `<span class="tcard-meta mono">${track ? escapeHtml(cwdLabel) : 'sessions not in a track'}</span>` +
     (collapsed && sessions.length ? `<span class="tcard-meta">${sessions.length} session${sessions.length === 1 ? '' : 's'}</span>` : '') +
     `<span class="ws-flex"></span>` +
-    (track?.cli ? `<span class="ws-chip ws-chip--cli ${track.cli}" title="${escapeHtml(track.cli === 'codex' ? 'Codex' : 'Claude')}">${track.cli === 'codex' ? ICONS.codex(12) : ICONS.claude(12)}</span>` : '') +
+    (track?.cli ? `<span class="ws-chip ws-chip--cli ${track.cli}" title="${escapeHtml(runtimeLabel(track.cli))}">${harnessIcon(track.cli, 12)}</span>` : '') +
     `<button type="button" class="ws-ghost ws-ghost--sm tcard-new">${PICONS.plus(11)}<span>New session</span></button>` +
     (track ? `<button type="button" class="tcard-more" title="Track menu">${PICONS.dots(13)}</button>` : '');
   card.appendChild(head);
@@ -1622,20 +1620,16 @@ function todoPrompt(data, item) {
   return `Work on this todo from ${data.todosPath}:\n\n${item.text}\n\nWhen it is done, tick it in todos.md.`;
 }
 
-/** Claude / Codex rows that launch with a first prompt, filed under the item. */
+/** One row per CLI, and the launch targets, that launch with a first prompt, filed under the item. */
 function startItemRows(project, track, prompt, planItem) {
   const target = launchTargetFor(project, track);
-  const launch = async (runtime) => {
-    const options = await resolveDefaultSessionOptions(target);
-    options.runtime = runtime;
+  const launch = async (choice) => {
+    const options = Object.assign(await resolveDefaultSessionOptions(target), choice);
     options.initialPrompt = prompt;
     options.planItem = planItem;
     launchNewSession(target, options);
   };
-  return [
-    { label: 'Claude', icon: ICONS.claude(14), onClick: () => launch('claude') },
-    { label: 'Codex', icon: ICONS.codex(14, 'codex-icon'), onClick: () => launch('codex') },
-  ];
+  return [...cliMenuItems(runtime => launch({ runtime })), ...targetMenuItems(launch)];
 }
 
 function showStartItemMenu(project, kind, itemText, prompt, anchor) {
@@ -3077,13 +3071,13 @@ function terminalLaunchItems(project, target) {
 
 function newSessionItems(project, track) {
   const target = launchTargetFor(project, track);
+  const launch = async (choice) => launchNewSession(target, Object.assign(await resolveDefaultSessionOptions(target), choice));
   return [
-    { label: 'Claude', icon: ICONS.claude(14), onClick: async () => { const o = await resolveDefaultSessionOptions(target); o.runtime = 'claude'; launchNewSession(target, o); } },
-    { label: 'Codex', icon: ICONS.codex(14, 'codex-icon'), onClick: async () => { const o = await resolveDefaultSessionOptions(target); o.runtime = 'codex'; launchNewSession(target, o); } },
+    ...cliMenuItems(runtime => launch({ runtime })),
+    ...targetMenuItems(launch),
     ...terminalLaunchItems(project, target),
     { sep: true },
-    { label: 'Claude, configure…', muted: true, onClick: () => showNewSessionDialog(target, 'claude') },
-    { label: 'Codex, configure…', muted: true, onClick: () => showNewSessionDialog(target, 'codex') },
+    ...cliMenuItems(runtime => showNewSessionDialog(target, runtime), { suffix: ', configure…', muted: true }),
   ];
 }
 
@@ -3185,11 +3179,10 @@ function trackMenuItems(project, track) {
     { label: 'Rename…', icon: PICONS.pencil(14), onClick: () => renameTrackFlow(project, track) },
     { label: 'Sessions start in', icon: PICONS.folder(14), hint: track.cwd ? pathBasename(track.cwd) : 'default',
       submenu: cwdOptions.map(o => ({ label: o.label, muted: (track.cwd || null) === o.value, hint: (track.cwd || null) === o.value ? 'current' : '', onClick: () => patch({ cwd: o.value }) })) },
-    { label: 'CLI', icon: PICONS.terminal(14), hint: track.cli ? (track.cli === 'codex' ? 'Codex' : 'Claude') : 'ask',
+    { label: 'CLI', icon: PICONS.terminal(14), hint: track.cli ? runtimeLabel(track.cli) : 'ask',
       submenu: [
         { label: 'Ask each time', muted: !track.cli, onClick: () => patch({ cli: null }) },
-        { label: 'Claude', icon: ICONS.claude(14), muted: track.cli === 'claude', onClick: () => patch({ cli: 'claude' }) },
-        { label: 'Codex', icon: ICONS.codex(14, 'codex-icon'), muted: track.cli === 'codex', onClick: () => patch({ cli: 'codex' }) },
+        ...cliMenuItems(cli => patch({ cli })),
       ] },
     { sep: true },
     { label: track.status === 'done' ? 'Reopen track' : 'Mark as done', icon: PICONS.check(14), onClick: () => toggleTrackDone(project, track, patch) },
@@ -4037,7 +4030,7 @@ async function showNewProjectDialog({ name: initialName = '', folders: initialFo
     const tree = [
       `<span class="np-tree-root">${escapeHtml(shortPath(root))}/${escapeHtml(s)}/</span>`,
       `<span class="np-tree-item">CLAUDE.md <em>· the brief, read by every session</em></span>`,
-      `<span class="np-tree-item">AGENTS.md <em>· the same brief, for Codex</em></span>`,
+      `<span class="np-tree-item">AGENTS.md <em>· the same brief, for Codex and Pi</em></span>`,
       `<span class="np-tree-item">plan.md <em>· todos.md · when a session needs them</em></span>`,
     ];
     if (worktrees.length) {

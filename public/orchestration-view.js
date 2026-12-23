@@ -708,20 +708,32 @@ async function showNewRunDialog() {
     const sel = document.createElement('select');
     const none = document.createElement('option');
     none.value = '';
-    none.textContent = 'Default profile';
+    none.textContent = 'Default target';
     sel.appendChild(none);
     for (const p of profiles) {
       const opt = document.createElement('option');
       opt.value = p.id;
-      opt.textContent = p.name;
+      opt.textContent = `${p.name} · ${runtimeLabel(p.harness || 'claude')}`;
       if (defaultHint && p.name.toLowerCase().includes(defaultHint)) opt.selected = true;
       sel.appendChild(opt);
     }
     return sel;
   };
-  const masterSel = field('Master profile (planner/orchestrator — strongest model)', profileSelect('opus'));
-  const workerSel = field('Default worker profile (fallback when no tier matches)', profileSelect('deepseek'));
-  const reviewerSel = field('Default reviewer profile (adversarial review)', profileSelect('opus'));
+  // The hints are tried in order: the first that matches a target wins.
+  const pick = (...hints) => profileSelect(hints.find(h => profiles.some(p => p.name.toLowerCase().includes(h))));
+  const masterSel = field('Master: plans, merges and unblocks (strongest model)', pick('fable', 'opus'));
+  const workerSel = field('Workers: build the tasks (used when no tier below matches)', pick('qwen', 'deepseek'));
+  const reviewerSel = field('Reviewers: check every task', pick('deepseek', 'opus'));
+
+  // Nobody watches a worker's terminal, so its permission mode decides whether
+  // it can run commands at all. Pi does not ask; this is for Claude targets.
+  const permissionSel = document.createElement('select');
+  for (const [v, label] of [
+    ['acceptEdits', 'Accept edits, ask before commands'],
+    ['auto', 'Auto: routine commands run, risky ones ask'],
+    ['bypassPermissions', 'Run everything without asking'],
+  ]) permissionSel.appendChild(new Option(label, v));
+  field('Permissions of Claude workers and reviewers', permissionSel);
 
   const workerCount = document.createElement('input');
   workerCount.type = 'number';
@@ -739,11 +751,10 @@ async function showNewRunDialog() {
   tierWrap.appendChild(tierSummary);
   const tierHint = document.createElement('div');
   tierHint.className = 'orch-tier-hint';
-  tierHint.textContent = 'Leave a tier on "Default worker profile" to fall back. Per-tier max caps run within the global ceiling above.';
+  tierHint.textContent = 'Leave a tier on "Default target" to fall back. Per-tier max caps run within the global ceiling above.';
   tierWrap.appendChild(tierHint);
 
   const tierRows = {};
-  const TIER_HINTS = { trivial: 'qwen', low: 'deepseek', medium: 'deepseek', high: 'opus', critical: 'opus' };
   for (const cx of COMPLEXITY_ORDER) {
     const row = document.createElement('div');
     row.className = 'orch-tier-row';
@@ -840,8 +851,8 @@ async function showNewRunDialog() {
       goal: goalInput.value.trim(),
       roles: {
         master: { profileId: masterSel.value || null },
-        worker: { profileId: workerSel.value || null, maxConcurrent: parseInt(workerCount.value, 10) || 6 },
-        reviewer: { profileId: reviewerSel.value || null },
+        worker: { profileId: workerSel.value || null, maxConcurrent: parseInt(workerCount.value, 10) || 6, permissionMode: permissionSel.value },
+        reviewer: { profileId: reviewerSel.value || null, permissionMode: permissionSel.value },
       },
       tiers: Object.keys(tiers).length ? tiers : undefined,
       review,

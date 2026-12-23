@@ -56,6 +56,11 @@ function folderPath(folder) {
   return path.join(sessionsRoot(), String(folder));
 }
 
+/** Folder of a transcript from its path parts below the sessions root. */
+function watchedFolder(parts) {
+  return parts.length === 1 ? '.' : parts.length === 2 ? parts[0] : null;
+}
+
 function folderForProject() { return null; }
 function deriveProjectPath() { return null; }
 
@@ -315,7 +320,7 @@ function readCustomModels() {
 
 module.exports = {
   id, label, binary, folderPrefix, groupsByProject,
-  available, agentDir, sessionsRoot, listFolders, folderPath, folderForProject, deriveProjectPath,
+  available, agentDir, sessionsRoot, listFolders, folderPath, watchedFolder, folderForProject, deriveProjectPath,
   listTranscripts, sessionIdFromPath, transcriptPath, findTranscript,
   readSessionFile, readUsage, toViewerEntries,
   parseTitleState, classifyNotification, needsIdDetection,

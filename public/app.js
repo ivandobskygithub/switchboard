@@ -1213,16 +1213,9 @@ async function openSession(session, customOptions) {
   // Create new terminal entry (hidden until showSession)
   const entry = createTerminalEntry(session);
 
-  // Open terminal in main process. Plain-click resume (no customOptions)
-  // should keep using whatever profile this session last ran with — that's
-  // the only way "resume" makes intuitive sense when you've been working
-  // against a non-default backend like DeepSeek. Fall back to the global
-  // default only if there's no recorded profile for this sessionId.
+  // Without a target of its own, main resumes on the one this session last
+  // ran on, and only then falls back to the default.
   const resumeOptions = { ...(customOptions || await resolveDefaultSessionOptions({ projectPath })) };
-  if (!customOptions) {
-    const recordedProfile = (window._sessionProfileMap || {})[sessionId];
-    if (recordedProfile) resumeOptions.profileId = recordedProfile;
-  }
   // Which CLI to resume with. Main re-reads this from the cached row and only
   // trusts the hint for sessions it has never indexed.
   if (session.runtime) resumeOptions.runtime = session.runtime;
