@@ -58,6 +58,19 @@ function builtinRoots() {
   return [CLAUDE_DIR];
 }
 
+/** Where a path really leads: links resolved up to its deepest existing part. */
+function realPath(target) {
+  let existing = target;
+  const rest = [];
+  for (;;) {
+    try { return path.join(fs.realpathSync.native(existing), ...rest); } catch {}
+    const parent = path.dirname(existing);
+    if (parent === existing) return target;
+    rest.unshift(path.basename(existing));
+    existing = parent;
+  }
+}
+
 // Returns { ok: true, resolved } on success, or { ok: false, error } on rejection.
 // mode is 'read' or 'write' — currently behave the same but reserved for future
 // tightening (e.g. read-only roots).
@@ -71,15 +84,16 @@ function assertPathAllowed(rawPath, mode = 'read') {
   } catch (e) {
     return { ok: false, error: 'invalid path' };
   }
+  // A link inside a project must not lead out of it, so both the path as
+  // written and the place it leads to have to pass.
+  const real = realPath(resolved);
   for (const pat of DENY_PATTERNS) {
-    if (pat.test(resolved)) {
+    if (pat.test(resolved) || pat.test(real)) {
       return { ok: false, error: 'path denied (sensitive location)' };
     }
   }
   const roots = [...builtinRoots(), ...allowedRoots];
-  for (const r of roots) {
-    if (isWithin(resolved, r)) return { ok: true, resolved, mode };
-  }
+  if (roots.some(r => isWithin(resolved, r)) && roots.some(r => isWithin(real, realPath(r)))) return { ok: true, resolved, mode };
   return { ok: false, error: 'path outside allowed roots' };
 }
 

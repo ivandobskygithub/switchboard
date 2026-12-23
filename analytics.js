@@ -10,6 +10,7 @@
 // don't fight Claude CLI's own cache file.
 
 const { Worker } = require('worker_threads');
+const { CACHE_VERSION } = require('./analytics-aggregator');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -42,7 +43,9 @@ function loadCache() {
   try {
     const raw = fs.readFileSync(cachePath(), 'utf8');
     const data = JSON.parse(raw);
-    if (data && data.version === 1 && data.totals) return data;
+    if (data && data.version === CACHE_VERSION && data.totals) return data;
+    // Older totals are wrong, but may cover transcripts that are gone by now.
+    if (data?.totals) fs.renameSync(cachePath(), cachePath().replace(/\.json$/, `.v${data.version}.json`));
   } catch {}
   return null;
 }
@@ -78,7 +81,7 @@ function runWorker(opts) {
   _running = true;
 
   let sessionProfiles = {};
-  try { sessionProfiles = require('./session-profiles').getAllMappings() || {}; } catch {}
+  try { sessionProfiles = require('./app-store').attempt(s => s.targetsByNative(), {}); } catch {}
 
   const fullScan = !!opts.fullScan;
   const startedAt = Date.now();

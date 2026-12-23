@@ -18,7 +18,7 @@ const RUN = {
 test('installCommands writes all sb-* commands with frontmatter intact', () => {
   const project = tmpProject();
   const written = tpl.installCommands(project);
-  assert.equal(written.length, 6);
+  assert.equal(written.length, 7);
   for (const name of ['sb-plan', 'sb-decompose', 'sb-orchestrate', 'sb-work', 'sb-review', 'sb-merge']) {
     const file = path.join(project, '.claude', 'commands', name + '.md');
     assert.ok(fs.existsSync(file), name + ' missing');
@@ -29,7 +29,7 @@ test('installCommands writes all sb-* commands with frontmatter intact', () => {
   }
   // idempotent overwrite
   const again = tpl.installCommands(project);
-  assert.equal(again.length, 6);
+  assert.equal(again.length, 7);
 });
 
 test('ensureGuidelines creates the template once, never clobbers edits', () => {

@@ -165,3 +165,16 @@ test('processLine: dominantModel reflects most-recent model for the session', ()
   assert.strictEqual(s.recentSessions['sx'].dominantModel, 'second-model');
   assert.strictEqual(s.recentSessions['sx'].turns, 2);
 });
+
+test('a response written as several lines counts once', () => {
+  const { emptyState, processChunk } = require('../analytics-aggregator');
+  const state = emptyState();
+  const line = (id, block) => JSON.stringify({ type: 'assistant', timestamp: '2026-12-01T00:00:00Z', message: { id, model: 'm', usage: { input_tokens: 10, output_tokens: 5 }, content: [block] } }) + '\n';
+  // The second chunk is a later scan of the same file.
+  processChunk(line('a', { type: 'text', text: 'x' }) + line('a', { type: 'tool_use', name: 'Task' }), 's', '/p', () => null, state);
+  processChunk(line('a', { type: 'tool_use', name: 'Bash' }) + line('b', { type: 'text', text: 'y' }), 's', '/p', () => null, state);
+  assert.equal(state.totals.turns, 2);
+  assert.equal(state.totals.inputTokens, 20);
+  assert.equal(state.totals.toolUseTurns, 1);
+  assert.equal(state.totals.subagentInvocations, 1);
+});

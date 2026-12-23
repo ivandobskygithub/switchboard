@@ -80,9 +80,11 @@ test('orch:create-run scaffolds, installs the agent pack and spawns the master',
     assert.equal(calls.openTerminal.length, 1);
     const [sessionId, cwd, isNew, opts] = calls.openTerminal[0];
     assert.equal(sessionId, res.masterSessionId);
+    assert.deepEqual([isNew, opts.resumeExisting], [false, true]);
     assert.equal(cwd, project);
     assert.equal(isNew, false); // seeded JSONL → resume
     assert.equal(opts.profileId, 'anthropic');
+    assert.equal(opts.permissionMode, 'auto');
     assert.match(opts.initialPrompt, new RegExp(`^/sb-plan ${res.run.id} test goal`));
 
     // seeded master transcript exists with slug = run id (sidebar grouping)
@@ -289,4 +291,18 @@ test('seedSessionJsonl writes a resumable transcript with slug', () => {
   assert.equal(lines[0].type, 'file-history-snapshot');
   assert.equal(lines[1].slug, 'my-run-id');
   assert.equal(lines[1].message.role, 'assistant');
+});
+
+test('the master uses auto mode on Claude models and never asks on others', () => {
+  const profiles = require('../profiles');
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'sb-mm-')), 'profiles.json');
+  fs.writeFileSync(file, JSON.stringify({ defaultProfileId: null, profiles: [
+    { id: 'opus', name: 'Opus', env: {}, model: 'opus' },
+    { id: 'ds', name: 'DeepSeek', env: { ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic' } },
+    { id: 'pi', name: 'Pi', env: {}, harness: 'pi' },
+  ] }));
+  profiles.setProfilesPathForTesting(file);
+  try {
+    assert.deepEqual([undefined, 'opus', 'ds', 'pi'].map(orchIpc.masterMode), ['auto', 'auto', 'dontAsk', 'dontAsk']);
+  } finally { profiles.setProfilesPathForTesting(null); }
 });

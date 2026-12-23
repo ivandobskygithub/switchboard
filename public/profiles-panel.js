@@ -1,5 +1,5 @@
-// profiles-panel.js — modal UI to manage Claude session profiles.
-// Each profile is a named bundle of env vars (literal values or "$VAR" /
+// profiles-panel.js — modal UI to manage launch targets (saved profiles).
+// Each names a CLI, a model and thinking level, and env vars (literal values or "$VAR" /
 // "${VAR}" references resolved against the host's process env at spawn).
 
 (function () {
@@ -29,20 +29,20 @@
     const isNew = !profile;
     let state;
     if (profile) {
-      state = { id: profile.id, name: profile.name, env: { ...profile.env }, icon: profile.icon || '' };
+      state = { id: profile.id, name: profile.name, env: { ...profile.env }, icon: profile.icon || '', harness: profile.harness || 'claude', model: profile.model || '', thinking: profile.thinking || '' };
     } else if (preset) {
-      state = { id: uid(), name: preset.name, env: { ...preset.env }, icon: preset.icon || '' };
+      state = { id: uid(), name: preset.name, env: { ...preset.env }, icon: preset.icon || '', harness: preset.harness || 'claude', model: preset.model || '', thinking: preset.thinking || '' };
     } else {
-      state = { id: uid(), name: '', env: {}, icon: '' };
+      state = { id: uid(), name: '', env: {}, icon: '', harness: 'claude', model: '', thinking: '' };
     }
 
     const titleText = isNew
-      ? (preset ? `New Profile — from ${preset.name} template` : 'New Profile')
-      : `Edit Profile — ${state.name || state.id}`;
+      ? (preset ? `New Launch Target — from ${preset.name} template` : 'New Launch Target')
+      : `Edit Launch Target — ${state.name || state.id}`;
     const title = el('h3', null, titleText);
     dialog.appendChild(title);
 
-    if (isNew && preset) {
+    if (isNew && preset && preset.tokenEnvHint) {
       const presetNote = el('div', 'profile-hint');
       presetNote.innerHTML =
         `<strong>Template:</strong> ${preset.summary || ''} ` +
@@ -64,6 +64,43 @@
     const nameInput = nameField.querySelector('.profile-name-input');
     nameInput.value = state.name;
     dialog.appendChild(nameField);
+
+    // CLI, model and thinking level: what makes a profile a launch target.
+    const runField = el('div', 'settings-field settings-field-wide profile-run-field');
+    runField.innerHTML = `
+      <div class="settings-field-info">
+        <span class="settings-label">Runs on</span>
+        <div class="settings-description">The CLI, and optionally the model and thinking level it starts with</div>
+      </div>
+      <div class="profile-run-controls">
+        <select class="settings-select profile-harness" aria-label="CLI">
+          <option value="claude">Claude</option><option value="pi">Pi</option><option value="codex">Codex</option>
+        </select>
+        <input type="text" class="settings-input profile-model" list="profile-models" aria-label="Model" maxlength="128">
+        <datalist id="profile-models"></datalist>
+        <select class="settings-select profile-thinking" aria-label="Thinking level"></select>
+      </div>`;
+    const harnessSel = runField.querySelector('.profile-harness');
+    const modelInput = runField.querySelector('.profile-model');
+    const thinkingSel = runField.querySelector('.profile-thinking');
+    harnessSel.value = state.harness;
+    modelInput.value = state.model;
+    async function renderRun(level) {
+      const harness = harnessSel.value;
+      const levels = { claude: SessionConfig.CLAUDE_EFFORTS, codex: SessionConfig.CODEX_EFFORTS, pi: SessionConfig.PI_THINKING }[harness];
+      thinkingSel.replaceChildren(...levels.map(l => new Option(l.value ? `Thinking: ${l.label}` : 'Default thinking', l.value)));
+      thinkingSel.value = levels.some(l => l.value === level) ? level : '';
+      modelInput.placeholder = harness === 'pi' ? 'provider/model' : 'default model';
+      let models = harness === 'claude' ? ['fable', 'opus', 'sonnet', 'haiku'] : [];
+      try {
+        if (harness === 'pi') models = (await window.api.getPiModels()).map(m => m.model);
+        if (harness === 'codex') models = (await window.api.getCodexModels()).filter(m => m.visible).map(m => m.slug);
+      } catch {}
+      if (harness === harnessSel.value) runField.querySelector('datalist').replaceChildren(...models.map(m => new Option(m, m)));
+    }
+    harnessSel.onchange = () => renderRun(thinkingSel.value);
+    renderRun(state.thinking);
+    dialog.appendChild(runField);
 
     // Icon picker — controls the badge shown on sidebar sessions launched
     // with this profile. Pre-selects the preset's default for new-from-template.
@@ -139,7 +176,7 @@
     }
 
     Object.entries(state.env).forEach(([k, v]) => addRow(k, v));
-    if (Object.keys(state.env).length === 0) {
+    if (Object.keys(state.env).length === 0 && isNew && !preset) {
       addRow('ANTHROPIC_BASE_URL', '');
       addRow('ANTHROPIC_AUTH_TOKEN', '');
     }
@@ -209,6 +246,9 @@
 
       const payload = { id: state.id, name, env };
       if (state.icon) payload.icon = state.icon;
+      if (harnessSel.value !== 'claude') payload.harness = harnessSel.value;
+      if (modelInput.value.trim()) payload.model = modelInput.value.trim();
+      if (thinkingSel.value) payload.thinking = thinkingSel.value;
       const result = await window.api.profiles.save(payload);
       if (!result.ok) { alert(`Save failed: ${result.error}`); return; }
       if (typeof window.refreshProfileCaches === 'function') {
@@ -226,19 +266,18 @@
 
     const overlay = el('div', 'new-session-overlay');
     const dialog = el('div', 'new-session-dialog profiles-dialog');
-    dialog.appendChild(el('h3', null, 'Claude Profiles'));
+    dialog.appendChild(el('h3', null, 'Launch Targets'));
 
     const desc = el('div', 'settings-description profiles-help');
     desc.innerHTML = `
-      Profiles are named bundles of environment variables applied when launching a Claude session.
-      Use them to switch backends — e.g. point <code>ANTHROPIC_BASE_URL</code> at DeepSeek or GLM
-      and reference your API keys as <code>$DEEPSEEK_API_KEY</code> / <code>$GLM_API_KEY</code>.
-      One profile can be marked as the global default.`;
+      A launch target is a CLI, a model and the environment they need, under one name.
+      Sessions, schedules, Agent Teams roles and the <code>sb</code> command can all run on one.
+      Reference API keys as <code>$DEEPSEEK_API_KEY</code>. One target can be the default.`;
     dialog.appendChild(desc);
 
     const list = el('div', 'profiles-list');
     if (data.profiles.length === 0) {
-      const empty = el('div', 'profiles-empty', 'No profiles yet. Pick a template below or click + New to create one from scratch.');
+      const empty = el('div', 'profiles-empty', 'No launch targets yet. Pick a template below or click + New to create one from scratch.');
       list.appendChild(empty);
     }
     for (const p of data.profiles) {
@@ -256,7 +295,7 @@
         const badge = el('span', 'profile-default-badge', 'default');
         nm.appendChild(badge);
       }
-      const sub = el('div', 'profile-row-sub', `${Object.keys(p.env).length} env var(s)`);
+      const sub = el('div', 'profile-row-sub', [runtimeLabel(p.harness || 'claude'), p.model, p.thinking && `thinking ${p.thinking}`, Object.keys(p.env).length ? `${Object.keys(p.env).length} env var(s)` : ''].filter(Boolean).join(' · '));
       meta.appendChild(nm);
       meta.appendChild(sub);
       row.appendChild(meta);
@@ -286,7 +325,11 @@
     dialog.appendChild(list);
 
     // --- Templates section: built-in presets for common backends ---------
-    const presets = (window.PROFILE_PRESETS || []);
+    // Pi's own configured models come first: they work as they are.
+    let piModels = [];
+    try { piModels = await window.api.getPiModels(); } catch {}
+    const taken = new Set(data.profiles.map(p => `${p.harness || 'claude'}:${p.model || ''}`));
+    const presets = [...window.piTargetPresets(piModels), ...(window.PROFILE_PRESETS || [])].filter(p => !p.model || !taken.has(`${p.harness || 'claude'}:${p.model}`));
     if (presets.length > 0) {
       const tplHeader = el('div', 'profiles-section-header', 'Add from template');
       dialog.appendChild(tplHeader);

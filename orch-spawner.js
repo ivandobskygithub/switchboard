@@ -46,6 +46,16 @@ const NUDGE_MAX_RETRIES = 30; // ~5 min of an unreachable master before we drop 
 // the status write and the PTY registering.
 const STALE_GRACE_MS = 90_000;
 
+/** Session options for a permission mode; in the unattended one no CLI may ask. */
+function rolePermissions(permissionMode) {
+  if (permissionMode !== proto.UNATTENDED_MODE) return { permissionMode };
+  return {
+    permissionMode, allowedTools: proto.UNATTENDED_TOOLS,
+    codexApproval: 'never', codexSandbox: 'workspace-write',
+    piTrust: 'no-approve', // or pi asks whether to trust the project's own .pi folder
+  };
+}
+
 class OrchSpawner {
   constructor({ watcher, log, deps, staleGraceMs, nudgeRetryMs, nudgeDebounceMs }) {
     this.watcher = watcher;
@@ -573,6 +583,14 @@ class OrchSpawner {
 
   _roleCfg(run, role) { return run.roles[role] || {}; }
 
+  /**
+   * What a role's session may do. Nobody watches its terminal, so by
+   * default nothing may ask: its tools are approved up front and everything
+   * else is refused, which the agent sees and works around. The user's own deny
+   * rules still win, unlike with bypassPermissions.
+   */
+  _permissions(roleCfg) { return rolePermissions(roleCfg.permissionMode || proto.UNATTENDED_MODE); }
+
   // One resolver for the session options of every dispatch path, so policy
   // decisions (permission mode, protocol access, MCP) can't drift apart.
   _sessionOptions(projectPath, run, task, role, cwd, initialPrompt, extraSystemPrompt) {
@@ -582,10 +600,14 @@ class OrchSpawner {
     // that routes leaf tasks to cheap/local models and hard ones to Opus.
     const profileId = proto.resolveProfile(run, task, role);
     const base = this.deps.rolePrompt(role, run, projectPath, task) || '';
+    const harness = this._harnessFor(profileId);
     return {
       profileId: profileId || undefined,
-      permissionMode: roleCfg.permissionMode || 'acceptEdits',
-      initialPrompt,
+      ...this._permissions(roleCfg),
+      initialPrompt: this._command(initialPrompt, harness),
+      promptOnResume: true, // seeded and reworked sessions are resumed, with work to do
+      // Claude sessions are titled through their seeded transcript.
+      sessionName: harness === 'claude' ? undefined : `${task.id} ${role}: ${task.title}`.replace(/\s+/g, ' ').slice(0, 100),
       appendSystemPrompt: (extraSystemPrompt ? `${base}\n\n${extraSystemPrompt}` : base) || undefined,
       mcpEmulation: false,
       // Worktree sessions need access to the protocol files, which live
@@ -594,6 +616,12 @@ class OrchSpawner {
       orchestration: { runId: run.id, taskId: task.id, role },
     };
   }
+
+  // Which CLI a launch target runs on. Without the dep everything is Claude.
+  _harnessFor(profileId) { return this.deps.harnessFor?.(profileId) || 'claude'; }
+
+  // Claude and Pi know the /sb-* commands; Codex is sent to the file instead.
+  _command(text, harness) { return this.deps.commandFor ? this.deps.commandFor(text, harness) : text; }
 
   async _prepareCwd(projectPath, run, policy, task) {
     if (policy.isolation === 'none') {
@@ -605,14 +633,20 @@ class OrchSpawner {
   }
 
   async _spawnSession(projectPath, run, task, role, cwd, initialPrompt, sessionId, extraSystemPrompt) {
-    const seeded = this.deps.seedSessionJsonl({
+    // Only Claude resumes from a transcript it did not write itself.
+    const isClaude = this._harnessFor(proto.resolveProfile(run, task, role)) === 'claude';
+    const seeded = isClaude && this.deps.seedSessionJsonl({
       sessionId,
       cwd,
       slug: run.id,
       text: `**Agent Teams ${role}** — run \`${run.id}\`, task \`${task.id}\`: ${task.title}`,
     });
-    const res = await this.deps.openTerminal(sessionId, cwd, !seeded,
-      this._sessionOptions(projectPath, run, task, role, cwd, initialPrompt, extraSystemPrompt));
+    // The seeded transcript is not indexed yet. Without resumeExisting the app
+    // would start a new session under its id, which claude refuses and exits.
+    const res = await this.deps.openTerminal(sessionId, cwd, !seeded, {
+      ...this._sessionOptions(projectPath, run, task, role, cwd, initialPrompt, extraSystemPrompt),
+      resumeExisting: !!seeded,
+    });
     if (!res || !res.ok) {
       return { ok: false, error: (res && res.error) || 'openTerminal failed' };
     }
@@ -683,7 +717,7 @@ class OrchSpawner {
     // context is intact); a failed PTY write falls through to a resume.
     const lastSession = (task.sessionIds || []).slice(-1)[0];
     if (lastSession && this.deps.isSessionActive(lastSession)) {
-      if (this.deps.sendInput(lastSession, prompt + '\r')) {
+      if (this.deps.sendInput(lastSession, this._command(prompt, this._harnessFor(proto.resolveProfile(run, task, role))) + '\r')) {
         this._completeDispatch(projectPath, run, task, 'spawning',
           { pendingSessionId: null }, 'rework-nudged', lastSession);
         return true;
@@ -902,7 +936,7 @@ class OrchSpawner {
       return;
     }
     q.retries = 0;
-    const text = `[switchboard] ${q.lines.join('; ')} — run /sb-orchestrate to continue.`;
+    const text = this._command(`[switchboard] ${q.lines.join('; ')} — run /sb-orchestrate to continue.`, this._harnessFor(run.roles.master?.profileId));
     this.deps.sendInput(master, text + '\r');
     proto.appendEvent(q.projectPath, q.runId, { type: 'master-nudged', lines: q.lines });
     this.log.info(`[orch] nudged master of ${q.runId}: ${q.lines.join('; ')}`);
@@ -910,4 +944,4 @@ class OrchSpawner {
   }
 }
 
-module.exports = { OrchSpawner, RECONCILE_TICK_MS, NUDGE_DEBOUNCE_MS, STALE_GRACE_MS };
+module.exports = { rolePermissions, OrchSpawner, RECONCILE_TICK_MS, NUDGE_DEBOUNCE_MS, STALE_GRACE_MS };

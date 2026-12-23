@@ -257,19 +257,58 @@
     _state.recorderMime = recorder.mimeType || mimeType || 'audio/webm';
     _state.chunksReceived = 0;
     _state.bytesReceived = 0;
+    _state.chunkSeq = 0;
+    // Serial pipeline for chunk forwarding. Each ondataavailable invocation
+    // chains onto _state.chunkChain so that:
+    //   (a) Blob→ArrayBuffer→IPC happens strictly in MediaRecorder's emit
+    //       order — out-of-order Opus packets corrupt the WebM container
+    //       and cause ffmpeg --convert to silently drop audio in the
+    //       middle of long dictations.
+    //   (b) main's invoke ack is awaited before the next chunk goes, so
+    //       backpressure (slow disk, blocked event loop) naturally
+    //       throttles the renderer instead of dropping bytes.
+    _state.chunkChain = Promise.resolve();
+    _state.chunkDropped = false;
+    _state.chunkSent = 0;
 
-    recorder.ondataavailable = async (e) => {
+    // Nothing after this point is saved, so end the dictation now instead of
+    // showing "Listening" until the user stops. stopAndTranscribe reports why.
+    // Deferred: it waits for the chain this is called from.
+    const chunkFailed = () => {
+      _state.chunkDropped = true;
+      setTimeout(() => { if (_state.recorder === recorder) stopAndTranscribe(); }, 0);
+    };
+
+    recorder.ondataavailable = (e) => {
       if (!e || !e.data || !e.data.size) return;
-      try {
-        const buf = new Uint8Array(await e.data.arrayBuffer());
-        _state.chunksReceived += 1;
-        _state.bytesReceived += buf.byteLength;
-        if (_state.recordingId) {
-          window.api.voiceRecord.chunk(_state.recordingId, buf);
+      const blob = e.data;
+      const seq = _state.chunkSeq++;
+      const recordingId = _state.recordingId;
+      if (!recordingId) return;
+      // Chain — never lose the reference; each chunk awaits its predecessor
+      // before reading its Blob and invoking main. We swallow individual
+      // failures into _state.chunkDropped so the chain stays alive and
+      // subsequent chunks still attempt to flush.
+      _state.chunkChain = _state.chunkChain.then(async () => {
+        if (_state.chunkDropped) return; // already failed — stop trying
+        try {
+          const buf = new Uint8Array(await blob.arrayBuffer());
+          const ack = await window.api.voiceRecord.chunk(recordingId, seq, buf);
+          if (!ack || !ack.ok) {
+            chunkFailed();
+            logVoice('error', 'chunk-rejected', {
+              seq, error: (ack && ack.error) || 'no ack', expectedSeq: ack && ack.expectedSeq,
+            });
+            return;
+          }
+          _state.chunksReceived = ack.chunksReceived || (_state.chunksReceived + 1);
+          _state.bytesReceived += buf.byteLength;
+          _state.chunkSent += 1;
+        } catch (err) {
+          chunkFailed();
+          logVoice('error', 'chunk-forward-failed', { seq, error: err.message || String(err) });
         }
-      } catch (err) {
-        logVoice('warn', 'chunk-forward-failed', { error: err.message || String(err) });
-      }
+      });
     };
     recorder.onerror = (ev) => {
       logVoice('error', 'recorder-error', { error: (ev && ev.error && ev.error.message) || 'unknown' });
@@ -321,8 +360,12 @@
 
     // 1. Stop MediaRecorder. ondataavailable still fires once with the
     //    final tail chunk. Wait for the recorder to enter 'inactive'
-    //    state via the onstop callback so we know all chunks have been
-    //    forwarded to main before we ask main to close the file.
+    //    state via the onstop callback so we know the last chunk has been
+    //    *queued* onto the serial chunk chain, then await the chain itself
+    //    so every chunk has reached main and been ack'd before we close
+    //    the file. Without draining the chain explicitly, a slow ack could
+    //    leave the tail chunk in flight when we call stop() — main would
+    //    end the stream before the final write landed.
     try {
       const recorder = _state.recorder;
       if (recorder && recorder.state === 'recording') {
@@ -331,19 +374,26 @@
         });
         recorder.stop();
         await stoppedPromise;
-        // Last ondataavailable fires synchronously with onstop in some
-        // browsers, asynchronously after in others. Yield once so any
-        // queued IPC chunks land before we close the file.
+        // Yield once so the final ondataavailable invocation has a chance
+        // to enqueue onto the chunk chain (it fires async-after-onstop in
+        // some browsers).
         await new Promise(r => setTimeout(r, 30));
+        // Drain the chain. If any chunk failed, _state.chunkDropped is set
+        // and we'll surface it as a transcription failure below rather
+        // than silently shipping a corrupted file to whisper.
+        try { await _state.chunkChain; } catch {}
       }
     } catch {}
+    const chunkDropped = _state.chunkDropped;
+    const chunksSent = _state.chunkSent || 0;
+    const chunksEnqueued = _state.chunkSeq || 0;
 
     // 2. Tear down audio plumbing on the renderer side.
     teardownRecording();
     _state.recordingId = null;
     _state.recordingPath = null;
 
-    if (elapsed < MIN_RECORDING_MS) {
+    if (elapsed < MIN_RECORDING_MS && !chunkDropped) {
       // Cancel the recording so we don't leave a tiny file behind.
       try { await window.api.voiceRecord.cancel(recordingId); } catch {}
       showIndicator('Too short', 'Hold longer', 'error');
@@ -362,22 +412,39 @@
       const closeResult = await window.api.voiceRecord.stop(recordingId);
       savedWavPath = (closeResult && closeResult.path) || savedWavPath;
       const sizeBytes = (closeResult && closeResult.sizeBytes) || 0;
+      const mainChunksReceived = (closeResult && closeResult.chunksReceived) || 0;
+      const orderError = closeResult && closeResult.orderError;
+      const writeError = closeResult && closeResult.writeError;
       logVoice('info', 'recorded', {
         ms: elapsed,
         path: recordingPath,
         mime: recorderMime,
         sizeBytes,
-        chunksReceived: _state.chunksReceived || 0,
+        chunksEnqueued,
+        chunksSent,
+        chunksReceived: mainChunksReceived,
         bytesReceived: _state.bytesReceived || 0,
+        chunkDropped,
+        orderError,
+        writeError,
       });
 
-      // 4. Sanity check: file size must be non-trivial. With Opus at the
-      //    default bitrate, ~5 kB/s of speech is typical. Anything below
-      //    a few hundred bytes per second of wall-clock recording means
-      //    almost no audio reached disk — bail loudly rather than
-      //    transcribe garbage.
+      // 4. Integrity gates — bail loudly rather than ship a corrupted file
+      //    to whisper. Each of these symptoms produced silent middle-drop
+      //    in long dictations:
+      //      - file too small for its wall-clock duration
+      //      - any chunk failed to forward (chunkDropped)
+      //      - main detected an out-of-order seq (orderError)
+      //      - the write stream errored mid-recording (writeError)
+      //      - chunks-sent ≠ chunks-received (lost in transit)
       if (sizeBytes < 256) {
         throw new Error(`recording file is empty (${sizeBytes} bytes for ${(elapsed/1000).toFixed(1)}s)`);
+      }
+      if (orderError) throw new Error(`audio capture out-of-order: ${orderError}`);
+      if (writeError) throw new Error(`audio write error: ${writeError}`);
+      if (chunkDropped) throw new Error('audio capture dropped a chunk — recording corrupted');
+      if (chunksSent !== mainChunksReceived) {
+        throw new Error(`chunk parity mismatch: sent=${chunksSent} received=${mainChunksReceived}`);
       }
 
       // 5. Submit the recorded file to whisper-server. Main does the
@@ -769,6 +836,7 @@
         recorder.stop();
         await stoppedPromise;
         await new Promise(r => setTimeout(r, 30));
+        try { await _state.chunkChain; } catch {}
       }
     } catch {}
     teardownRecording();

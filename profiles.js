@@ -1,4 +1,5 @@
-// profiles.js — Claude session profiles: per-profile env var overrides
+// profiles.js — launch profiles: env var overrides plus, optionally, the CLI,
+// model and thinking level that make one a launch target (launch-targets.js)
 //
 // A profile is a named bundle of environment variables that get merged into
 // a session's pty env at spawn time. Values can be either:
@@ -14,6 +15,8 @@
 
 const fs = require('fs');
 const path = require('path');
+
+const { targetError } = require('./launch-targets');
 
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const ENV_REF_RE = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/;
@@ -32,8 +35,18 @@ function setProfilesPathForTesting(p) { _profilesPathOverride = p; }
 
 function profilesPath() {
   if (_profilesPathOverride) return _profilesPathOverride;
-  const { app } = require('electron');
-  return path.join(app.getPath('userData'), 'profiles.json');
+  if (process.env.SWITCHBOARD_PROFILES) return process.env.SWITCHBOARD_PROFILES;
+  if (process.versions.electron && process.type === 'browser') {
+    const { app } = require('electron');
+    return path.join(app.getPath('userData'), 'profiles.json');
+  }
+  // The `sb` command runs under plain node: same place, worked out by hand.
+  if (process.env.SWITCHBOARD_DATA_DIR) return path.resolve(process.env.SWITCHBOARD_DATA_DIR, 'electron', 'profiles.json');
+  const home = require('os').homedir();
+  const base = process.platform === 'win32' ? process.env.APPDATA || path.join(home, 'AppData', 'Roaming')
+    : process.platform === 'darwin' ? path.join(home, 'Library', 'Application Support')
+      : process.env.XDG_CONFIG_HOME || path.join(home, '.config');
+  return path.join(base, 'switchboard', 'profiles.json');
 }
 
 function isPlainObject(o) {
@@ -52,6 +65,7 @@ function isValidProfile(p) {
     const v = p.env[k];
     if (typeof v !== 'string' || v.length > MAX_VALUE_LEN) return false;
   }
+  if (targetError(p)) return false;
   // Optional icon: must be a known short slug if present.
   if (p.icon !== undefined && p.icon !== null && p.icon !== '') {
     if (typeof p.icon !== 'string' || !ICON_KEY_RE.test(p.icon)) return false;
@@ -79,9 +93,24 @@ function loadProfiles() {
   }
 }
 
+/**
+ * What cannot be read loads as nothing, so saving would replace it for good:
+ * keep a copy of a damaged file, or of one with entries this version rejects.
+ */
+function keepUnreadable(target) {
+  let raw;
+  try { raw = fs.readFileSync(target, 'utf8'); } catch { return; }
+  try {
+    const { profiles } = JSON.parse(raw);
+    if (Array.isArray(profiles) && profiles.length <= MAX_PROFILES && profiles.every(isValidProfile)) return;
+  } catch {}
+  fs.writeFileSync(`${target}.unreadable-${Date.now()}`, raw, { mode: 0o600 });
+}
+
 function saveProfiles(state) {
   const target = profilesPath();
   fs.mkdirSync(path.dirname(target), { recursive: true });
+  keepUnreadable(target);
   const tmp = target + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
   fs.renameSync(tmp, target);
@@ -109,6 +138,17 @@ function resolveEnv(envMap, processEnv) {
     }
   }
   return out;
+}
+
+/**
+ * An environment with a target's variables in it, and a note of what they
+ * replaced so that delegated work can start from the original (pty-env.js).
+ */
+function withTargetEnv(base, target, refs = base) {
+  const resolved = resolveEnv(target?.env || {}, refs);
+  if (!Object.keys(resolved).length) return { env: { ...base }, resolved };
+  const saved = Object.fromEntries(Object.keys(resolved).map(k => [k, base[k] ?? null]));
+  return { env: { ...base, ...resolved, SWITCHBOARD_HOST_ENV: JSON.stringify(saved) }, resolved };
 }
 
 function getProfileById(id) {
@@ -181,6 +221,7 @@ module.exports = {
   loadProfiles,
   saveProfiles,
   resolveEnv,
+  withTargetEnv,
   getProfileById,
   getDefaultProfile,
   pickProfileForSession,

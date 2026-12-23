@@ -1,33 +1,33 @@
 #!/usr/bin/env node
 const { execSync, execFileSync } = require('child_process');
-const EXEC_TIMEOUT = 10 * 60 * 1000; // 10 min — native builds can be slow but not infinite
 const path = require('path');
 const fs = require('fs');
 
-// Install native dependencies for Electron
-try {
-  execSync('npx electron-builder install-app-deps', { stdio: 'inherit', timeout: EXEC_TIMEOUT });
-} catch (err) {
-  console.error('electron-builder install-app-deps failed:', err.message);
-  // Fallback: rebuild only better-sqlite3 for Electron (node-pty uses prebuilds)
-  console.log('Attempting fallback: rebuilding better-sqlite3 for Electron...');
+if (require.main === module) {
+  // Install native dependencies for Electron
   try {
-    execSync('npx @electron/rebuild -f -m . -o better-sqlite3', { stdio: 'inherit', timeout: EXEC_TIMEOUT });
-    console.log('Fallback rebuild succeeded.');
-  } catch (err2) {
-    console.error('Fallback rebuild also failed:', err2.message);
+    execSync('npx electron-builder install-app-deps', { stdio: 'inherit' });
+  } catch (err) {
+    console.error('electron-builder install-app-deps failed:', err.message);
+    // Fallback: rebuild only better-sqlite3 for Electron (node-pty uses prebuilds)
+    console.log('Attempting fallback: rebuilding better-sqlite3 for Electron...');
+    try {
+      execSync('npx @electron/rebuild -f -m . -o better-sqlite3', { stdio: 'inherit' });
+      console.log('Fallback rebuild succeeded.');
+    } catch (err2) {
+      console.error('Fallback rebuild also failed:', err2.message);
+    }
   }
 }
 
 // macOS/Linux: ad-hoc codesign native modules & fix node-pty permissions
-if (process.platform !== 'win32') {
+if (require.main === module && process.platform !== 'win32') {
   // Ad-hoc codesign all .node files so macOS doesn't block them
   try {
     const nodeModules = path.join(__dirname, '..', 'node_modules');
     findFiles(nodeModules, '.node').forEach(file => {
       try {
-        // execFileSync: no shell, so filenames with spaces/quotes are safe.
-        execFileSync('codesign', ['--sign', '-', '--force', file], { stdio: 'ignore', timeout: 30000 });
+        codesignFile(file);
       } catch {}
     });
   } catch {}
@@ -60,3 +60,9 @@ function findFiles(dir, suffix) {
   } catch {}
   return results;
 }
+
+function codesignFile(file, sign = execFileSync) {
+  sign('codesign', ['--sign', '-', '--force', file], { stdio: 'ignore' });
+}
+
+module.exports = { findFiles, codesignFile };

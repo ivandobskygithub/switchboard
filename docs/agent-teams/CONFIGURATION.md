@@ -60,7 +60,7 @@ Everything is configured in `run.json` (created from the New-run dialog or
 |---|---|---|
 | `profileId` | global default profile | The model profile for this role's sessions. `null` = use Switchboard's default. |
 | `maxConcurrent` | worker 4, reviewer 2 | Max simultaneous sessions for the role. Capped at 16. |
-| `permissionMode` | `acceptEdits` | Optional. Claude Code permission mode for the role's sessions. |
+| `permissionMode` | workers and reviewers `dontAsk`, master `auto` | Optional. For Claude targets: `default`, `acceptEdits`, `auto`, `dontAsk` or `bypassPermissions`. |
 
 `worker.maxConcurrent` is the **global ceiling** for all worker tasks; per-tier
 caps apply underneath it.
@@ -101,8 +101,8 @@ Reviewer: `task.reviewerProfileId` → `tiers[...].reviewerProfileId` →
 | Tier | Model | Why |
 |---|---|---|
 | trivial | local Qwen / Haiku | boilerplate, renames, doc edits — run wide |
-| low | DeepSeek V4 Flash | simple, well-specified changes |
-| medium | DeepSeek V4 | the bulk of implementation |
+| low | DeepSeek V4.1 Flash | simple, well-specified changes |
+| medium | DeepSeek V4.1 Flash | the bulk of implementation |
 | high | Opus | subtle logic, concurrency, security-sensitive |
 | critical | Opus (+ Opus review) | anything where a wrong merge is expensive |
 
@@ -260,9 +260,22 @@ fields. Validated on every read — invalid files surface as a board warning.
 
 ## Profiles (how a model is selected)
 
-A **profile** is a named env-var bundle applied at session spawn (managed in
-Switchboard's sidebar profiles panel, stored in `profiles.json`). The relevant
-vars:
+A **profile**, shown as a *launch target* in Switchboard, names a CLI (`harness`:
+`claude`, `pi` or `codex`), optionally a `model` and `thinking` level, and the env
+vars they need. Roles and tiers may mix CLIs freely: Fable under Claude Code as
+master, Qwen under Pi as worker, DeepSeek under Pi as reviewer.
+
+The master runs in Claude's `auto` mode: Claude judges each command instead of
+asking, and pauses for you only after repeated blocks. On a model that is not
+Claude's, where that mode does not exist, it runs like a worker.
+
+Workers and reviewers never wait for an answer. Pi runs commands without asking.
+Claude workers run in `dontAsk` with the shell and file tools approved: anything
+else is refused, and your own deny rules still apply. They can run any command in
+their worktree, so add deny rules for what they must not touch. With
+`acceptEdits` a worker waits in its terminal at its first shell command.
+
+For Claude targets on another backend these vars matter:
 
 | Var | For |
 |---|---|
@@ -270,9 +283,9 @@ vars:
 | `ANTHROPIC_AUTH_TOKEN` | The key (often a `$REF` to a host env var, so secrets never hit disk). |
 | `ANTHROPIC_MODEL` / `ANTHROPIC_DEFAULT_*_MODEL` | Pin the model/aliases. |
 
-Presets exist for Anthropic, DeepSeek, GLM, and OpenRouter. To add a **local
-Qwen**: make a profile with `ANTHROPIC_BASE_URL` = your server, the model name,
-and a token if it needs one — then assign it to the `trivial`/`low` tier.
+Presets exist for Anthropic, DeepSeek, GLM, and OpenRouter. A **local
+Qwen** in Pi's `models.json` is offered as a template, under Pi and under Claude
+Code; assign it to the workers or to the `trivial`/`low` tier.
 
 ---
 

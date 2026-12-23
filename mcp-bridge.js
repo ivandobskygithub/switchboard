@@ -336,6 +336,8 @@ async function startMcpServer(sessionId, workspaceFolders, mainWindow, log) {
     runningInWindows: false,
     authToken,
   });
+  // Create lockfile only readable by user (it contains the MCP auth token)
+  fs.writeFileSync(lockFilePath, lockData, { encoding: 'utf8', mode: 0o600 });
   fs.writeFileSync(lockFilePath, lockData, 'utf8');
   // Tighten permissions so other local users cannot read the auth token.
   try { fs.chmodSync(lockFilePath, 0o600); } catch {}

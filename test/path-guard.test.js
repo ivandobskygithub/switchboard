@@ -208,3 +208,26 @@ test('traversal with excess ../ segments falls outside and is rejected', () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('a link inside an allowed folder does not lead out of it', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-guard-'));
+  const inside = path.join(base, 'project'), outside = path.join(base, 'secret');
+  fs.mkdirSync(inside); fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, 'x.txt'), 'x');
+  fs.symlinkSync(outside, path.join(inside, 'link'), 'junction');
+  addAllowedRoot(inside);
+  try {
+    assert.equal(assertPathAllowed(path.join(inside, 'link', 'x.txt')).ok, false);
+    assert.equal(assertPathAllowed(path.join(inside, 'link', 'new.txt'), 'write').ok, false);
+    assert.equal(assertPathAllowed(path.join(inside, 'not', 'yet.txt'), 'write').ok, true);
+  } finally { removeAllowedRoot(inside); }
+});
+
+test('a project that is itself reached through a link stays usable', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-guard-'));
+  const real = path.join(base, 'real'), link = path.join(base, 'link');
+  fs.mkdirSync(real);
+  fs.symlinkSync(real, link, 'junction');
+  addAllowedRoot(link);
+  try { assert.equal(assertPathAllowed(path.join(link, 'a.txt')).ok, true); } finally { removeAllowedRoot(link); }
+});

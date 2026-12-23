@@ -17,19 +17,10 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawn, execFileSync } = require('child_process');
-const http = require('http');
+const { execFileSync } = require('child_process');
+const { startApp, skipReason, waitUntil } = require('./helpers/electron-app');
 const proto = require('../orch-protocol');
 
-const APP_DIR = path.join(__dirname, '..');
-const SKIP = process.env.SB_SKIP_UI_E2E === '1';
-
-let WebSocket = null;
-let electronPath = null;
-try {
-  WebSocket = require('ws');
-  electronPath = require('electron'); // returns the binary path under plain node
-} catch {}
 
 function makeSandbox() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-ui-home-'));
@@ -91,112 +82,13 @@ function makeSandbox() {
   return { home, project, run };
 }
 
-class Cdp {
-  constructor(ws) {
-    this.ws = ws;
-    this.id = 0;
-    this.pending = new Map();
-    ws.on('message', (data) => {
-      const msg = JSON.parse(data.toString());
-      if (msg.id && this.pending.has(msg.id)) {
-        const { resolve, reject } = this.pending.get(msg.id);
-        this.pending.delete(msg.id);
-        if (msg.error) reject(new Error(msg.error.message));
-        else resolve(msg.result);
-      }
-    });
-  }
-  send(method, params = {}) {
-    const id = ++this.id;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.ws.send(JSON.stringify({ id, method, params }));
-      setTimeout(() => {
-        if (this.pending.has(id)) {
-          this.pending.delete(id);
-          reject(new Error(`CDP timeout: ${method}`));
-        }
-      }, 15_000);
-    });
-  }
-  // Evaluate an expression in the page; returns the JSON value.
-  async eval(expression) {
-    const res = await this.send('Runtime.evaluate', {
-      expression, returnByValue: true, awaitPromise: true,
-    });
-    if (res.exceptionDetails) {
-      throw new Error('page eval failed: ' + (res.exceptionDetails.exception?.description || res.exceptionDetails.text));
-    }
-    return res.result?.value;
-  }
-}
-
-function httpGetJson(url) {
-  return new Promise((resolve, reject) => {
-    http.get(url, (res) => {
-      let body = '';
-      res.on('data', (c) => { body += c; });
-      res.on('end', () => { try { resolve(JSON.parse(body)); } catch (e) { reject(e); } });
-    }).on('error', reject);
-  });
-}
-
-async function waitUntil(fn, { timeoutMs = 30_000, label = 'condition', intervalMs = 250 } = {}) {
-  const start = Date.now();
-  let lastErr;
-  while (Date.now() - start < timeoutMs) {
-    try {
-      const v = await fn();
-      if (v) return v;
-    } catch (err) { lastErr = err; }
-    await new Promise(r => setTimeout(r, intervalMs));
-  }
-  throw new Error(`timeout waiting for ${label}${lastErr ? ` (last error: ${lastErr.message})` : ''}`);
-}
-
 test('Electron UI renders the Agent Teams board and applies a human action',
-  { timeout: 180_000, skip: SKIP || !electronPath || !WebSocket ? 'electron/ws unavailable or SB_SKIP_UI_E2E=1' : false },
+  { timeout: 180_000, skip: skipReason },
   async () => {
     const { home, project, run } = makeSandbox();
-    const env = {
-      ...process.env,
-      USERPROFILE: home,
-      HOME: home,
-      APPDATA: path.join(home, 'AppData', 'Roaming'),
-      LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
-      SB_UI_E2E: '1',
-    };
-    const child = spawn(electronPath, [APP_DIR, '--remote-debugging-port=0'], {
-      cwd: APP_DIR, env, windowsHide: true,
-    });
-    let stderr = '';
-    child.stderr.on('data', (d) => { stderr += d.toString(); });
-    let cdp = null;
+    const app = await startApp(home);
+    const { cdp } = app;
     try {
-      // Find the debugger endpoint from electron's stderr banner.
-      const port = await waitUntil(() => {
-        const m = stderr.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//);
-        return m ? Number(m[1]) : null;
-      }, { label: 'remote debugging port', timeoutMs: 40_000 });
-
-      // Find the app window target (not devtools, not service workers).
-      const target = await waitUntil(async () => {
-        const targets = await httpGetJson(`http://127.0.0.1:${port}/json/list`);
-        return targets.find(t => t.type === 'page' && /index\.html/.test(t.url));
-      }, { label: 'page target' });
-
-      const ws = new WebSocket(target.webSocketDebuggerUrl, { maxPayload: 64 * 1024 * 1024 });
-      await new Promise((res, rej) => { ws.on('open', res); ws.on('error', rej); });
-      cdp = new Cdp(ws);
-      await cdp.send('Runtime.enable');
-      await cdp.send('Page.enable');
-
-      // App booted: api bridge + teams tab present, project discovered.
-      await waitUntil(() => cdp.eval(`!!(window.api && document.querySelector('.sidebar-tab[data-tab="teams"]'))`),
-        { label: 'app boot' });
-      await waitUntil(() => cdp.eval(`typeof cachedProjects !== 'undefined' && cachedProjects.length > 0`),
-        { label: 'project discovery', timeoutMs: 40_000 });
-
       // Open the Teams tab → run appears in the sidebar.
       await cdp.eval(`document.querySelector('.sidebar-tab[data-tab="teams"]').click()`);
       await waitUntil(() => cdp.eval(`document.querySelectorAll('.orch-run-row').length`),
@@ -282,17 +174,11 @@ test('Electron UI renders the Agent Teams board and applies a human action',
       // Visual artifact for humans: screenshot of the board.
       await cdp.eval(`[...document.querySelectorAll('.orch-tab-btn')].find(b => b.textContent === 'Board').click()`);
       await new Promise(r => setTimeout(r, 400));
-      const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
-      const artifacts = path.join(__dirname, 'artifacts');
-      fs.mkdirSync(artifacts, { recursive: true });
-      fs.writeFileSync(path.join(artifacts, 'agent-teams-board.png'), Buffer.from(shot.data, 'base64'));
+      await app.screenshot(path.join(__dirname, 'artifacts', 'agent-teams-board.png'));
     } catch (err) {
-      err.message += `\n--- electron stderr (tail) ---\n${stderr.slice(-2000)}`;
+      err.message += `\n--- electron stderr (tail) ---\n${app.stderr.slice(-2000)}`;
       throw err;
     } finally {
-      if (cdp) { try { cdp.ws.close(); } catch {} }
-      try { child.kill(); } catch {}
-      // Give the process a moment to die so temp cleanup doesn't race.
-      await new Promise(r => setTimeout(r, 500));
+      await app.stop();
     }
   });

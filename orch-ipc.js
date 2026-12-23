@@ -14,7 +14,7 @@ const wt = require('./worktree-manager');
 const tpl = require('./orch-templates');
 const orchCost = require('./orch-cost');
 const { OrchWatcher } = require('./orch-watcher');
-const { OrchSpawner } = require('./orch-spawner');
+const { rolePermissions, OrchSpawner } = require('./orch-spawner');
 const { assertPathAllowed, addAllowedRoot } = require('./path-guard');
 const { encodeProjectPath } = require('./encode-project-path');
 
@@ -42,6 +42,9 @@ const RUN_ACTIONS = {
 
 // Pre-seed a session JSONL (slug = runId) so the sidebar groups team
 // sessions under one collapsible row and `claude --resume` finds history.
+const profiles = require('./profiles');
+const { harnessOf, costIsReal } = require('./launch-targets');
+
 function seedSessionJsonl({ sessionId, cwd, slug, text }) {
   try {
     const folder = encodeProjectPath(cwd);
@@ -69,6 +72,22 @@ function seedSessionJsonl({ sessionId, cwd, slug, text }) {
   }
 }
 
+/** The CLI a launch target runs on; no target means the default one. */
+function harnessFor(profileId) {
+  try { return harnessOf(profiles.pickProfileForSession(profileId)); } catch { return 'claude'; }
+}
+
+/**
+ * The master works in the user's checkout and nobody sits with it once the
+ * plan stands. In auto mode Claude judges each command instead of asking; that
+ * needs a Claude model, so on any other backend it runs like a worker.
+ */
+function masterMode(profileId) {
+  let profile = null;
+  try { profile = profiles.pickProfileForSession(profileId); } catch {}
+  return harnessOf(profile) === 'claude' && costIsReal(profile) ? 'auto' : proto.UNATTENDED_MODE;
+}
+
 // deps: { openTerminal, sendInput, isSessionActive, isSessionBusy, getMainWindow }
 // deps.ipcMain is injectable so the whole IPC surface is testable without
 // Electron (tests pass a recorder; production falls back to the real one).
@@ -88,6 +107,8 @@ function init(log, deps) {
       removeTaskWorktree: wt.removeTaskWorktree,
       removeRunWorktrees: wt.removeRunWorktrees,
       rolePrompt: tpl.rolePrompt,
+      harnessFor,
+      commandFor: tpl.commandFor,
       computeSpend: (projectPath, run, tasks) => orchCost.runUsage(projectPath, run, tasks).run,
       runValidation: deps.runValidation, // wired in main.js (shell exec in a worktree)
     },
@@ -203,7 +224,8 @@ function init(log, deps) {
 
     // Spawn the master session — the only interactive role.
     const masterSessionId = crypto.randomUUID();
-    const seeded = seedSessionJsonl({
+    const masterHarness = harnessFor(run.roles.master?.profileId);
+    const seeded = masterHarness === 'claude' && seedSessionJsonl({
       sessionId: masterSessionId, cwd: resolved, slug: run.id, text: tpl.masterWelcome(run),
     });
     run.masterSessionId = masterSessionId;
@@ -211,9 +233,13 @@ function init(log, deps) {
 
     const masterCfg = run.roles.master || {};
     const res = await deps.openTerminal(masterSessionId, resolved, !seeded, {
+      resumeExisting: !!seeded, // see OrchSpawner._spawnSession
+      promptOnResume: true,
       profileId: masterCfg.profileId || undefined,
-      permissionMode: masterCfg.permissionMode || 'acceptEdits',
-      initialPrompt: tpl.masterBootPrompt(run),
+      ...rolePermissions(masterCfg.permissionMode || masterMode(masterCfg.profileId)),
+      initialPrompt: tpl.commandFor(tpl.masterBootPrompt(run), masterHarness),
+      sessionName: masterHarness === 'claude' ? undefined : `Master: ${run.title}`.slice(0, 100),
+      orchestration: { runId: run.id, role: 'master' },
       appendSystemPrompt: tpl.rolePrompt('master', run, resolved, null),
     });
     if (!res || !res.ok) {
@@ -270,4 +296,4 @@ function init(log, deps) {
   };
 }
 
-module.exports = { init, seedSessionJsonl, setProjectsDirForTesting, TASK_ACTIONS, RUN_ACTIONS };
+module.exports = { masterMode, init, seedSessionJsonl, setProjectsDirForTesting, TASK_ACTIONS, RUN_ACTIONS };
