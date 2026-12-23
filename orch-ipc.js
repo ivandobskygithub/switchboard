@@ -14,7 +14,7 @@ const wt = require('./worktree-manager');
 const tpl = require('./orch-templates');
 const orchCost = require('./orch-cost');
 const { OrchWatcher } = require('./orch-watcher');
-const { OrchSpawner } = require('./orch-spawner');
+const { rolePermissions, OrchSpawner } = require('./orch-spawner');
 const { assertPathAllowed, addAllowedRoot } = require('./path-guard');
 const { encodeProjectPath } = require('./encode-project-path');
 
@@ -43,7 +43,7 @@ const RUN_ACTIONS = {
 // Pre-seed a session JSONL (slug = runId) so the sidebar groups team
 // sessions under one collapsible row and `claude --resume` finds history.
 const profiles = require('./profiles');
-const { harnessOf } = require('./launch-targets');
+const { harnessOf, costIsReal } = require('./launch-targets');
 
 function seedSessionJsonl({ sessionId, cwd, slug, text }) {
   try {
@@ -75,6 +75,17 @@ function seedSessionJsonl({ sessionId, cwd, slug, text }) {
 /** The CLI a launch target runs on; no target means the default one. */
 function harnessFor(profileId) {
   try { return harnessOf(profiles.pickProfileForSession(profileId)); } catch { return 'claude'; }
+}
+
+/**
+ * The master works in the user's checkout and nobody sits with it once the
+ * plan stands. In auto mode Claude judges each command instead of asking; that
+ * needs a Claude model, so on any other backend it runs like a worker.
+ */
+function masterMode(profileId) {
+  let profile = null;
+  try { profile = profiles.pickProfileForSession(profileId); } catch {}
+  return harnessOf(profile) === 'claude' && costIsReal(profile) ? 'auto' : proto.UNATTENDED_MODE;
 }
 
 // deps: { openTerminal, sendInput, isSessionActive, isSessionBusy, getMainWindow }
@@ -225,7 +236,7 @@ function init(log, deps) {
       resumeExisting: !!seeded, // see OrchSpawner._spawnSession
       promptOnResume: true,
       profileId: masterCfg.profileId || undefined,
-      permissionMode: masterCfg.permissionMode || 'acceptEdits',
+      ...rolePermissions(masterCfg.permissionMode || masterMode(masterCfg.profileId)),
       initialPrompt: tpl.commandFor(tpl.masterBootPrompt(run), masterHarness),
       sessionName: masterHarness === 'claude' ? undefined : `Master: ${run.title}`.slice(0, 100),
       orchestration: { runId: run.id, role: 'master' },
@@ -285,4 +296,4 @@ function init(log, deps) {
   };
 }
 
-module.exports = { init, seedSessionJsonl, setProjectsDirForTesting, TASK_ACTIONS, RUN_ACTIONS };
+module.exports = { masterMode, init, seedSessionJsonl, setProjectsDirForTesting, TASK_ACTIONS, RUN_ACTIONS };

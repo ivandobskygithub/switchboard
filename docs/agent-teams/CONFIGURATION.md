@@ -60,7 +60,7 @@ Everything is configured in `run.json` (created from the New-run dialog or
 |---|---|---|
 | `profileId` | global default profile | The model profile for this role's sessions. `null` = use Switchboard's default. |
 | `maxConcurrent` | worker 4, reviewer 2 | Max simultaneous sessions for the role. Capped at 16. |
-| `permissionMode` | workers and reviewers `dontAsk`, master `acceptEdits` | Optional. For Claude targets: `default`, `acceptEdits`, `auto`, `dontAsk` or `bypassPermissions`. |
+| `permissionMode` | workers and reviewers `dontAsk`, master `auto` | Optional. For Claude targets: `default`, `acceptEdits`, `auto`, `dontAsk` or `bypassPermissions`. |
 
 `worker.maxConcurrent` is the **global ceiling** for all worker tasks; per-tier
 caps apply underneath it.
@@ -264,6 +264,10 @@ A **profile**, shown as a *launch target* in Switchboard, names a CLI (`harness`
 `claude`, `pi` or `codex`), optionally a `model` and `thinking` level, and the env
 vars they need. Roles and tiers may mix CLIs freely: Fable under Claude Code as
 master, Qwen under Pi as worker, DeepSeek under Pi as reviewer.
+
+The master runs in Claude's `auto` mode: Claude judges each command instead of
+asking, and pauses for you only after repeated blocks. On a model that is not
+Claude's, where that mode does not exist, it runs like a worker.
 
 Workers and reviewers never wait for an answer. Pi runs commands without asking.
 Claude workers run in `dontAsk` with the shell and file tools approved: anything

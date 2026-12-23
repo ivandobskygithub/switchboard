@@ -46,6 +46,16 @@ const NUDGE_MAX_RETRIES = 30; // ~5 min of an unreachable master before we drop 
 // the status write and the PTY registering.
 const STALE_GRACE_MS = 90_000;
 
+/** Session options for a permission mode; in the unattended one no CLI may ask. */
+function rolePermissions(permissionMode) {
+  if (permissionMode !== proto.UNATTENDED_MODE) return { permissionMode };
+  return {
+    permissionMode, allowedTools: proto.UNATTENDED_TOOLS,
+    codexApproval: 'never', codexSandbox: 'workspace-write',
+    piTrust: 'no-approve', // or pi asks whether to trust the project's own .pi folder
+  };
+}
+
 class OrchSpawner {
   constructor({ watcher, log, deps, staleGraceMs, nudgeRetryMs, nudgeDebounceMs }) {
     this.watcher = watcher;
@@ -579,15 +589,7 @@ class OrchSpawner {
    * else is refused, which the agent sees and works around. The user's own deny
    * rules still win, unlike with bypassPermissions.
    */
-  _permissions(roleCfg) {
-    const permissionMode = roleCfg.permissionMode || proto.UNATTENDED_MODE;
-    if (permissionMode !== proto.UNATTENDED_MODE) return { permissionMode };
-    return {
-      permissionMode, allowedTools: proto.UNATTENDED_TOOLS,
-      codexApproval: 'never', codexSandbox: 'workspace-write',
-      piTrust: 'no-approve', // or pi asks whether to trust the project's own .pi folder
-    };
-  }
+  _permissions(roleCfg) { return rolePermissions(roleCfg.permissionMode || proto.UNATTENDED_MODE); }
 
   // One resolver for the session options of every dispatch path, so policy
   // decisions (permission mode, protocol access, MCP) can't drift apart.
@@ -942,4 +944,4 @@ class OrchSpawner {
   }
 }
 
-module.exports = { OrchSpawner, RECONCILE_TICK_MS, NUDGE_DEBOUNCE_MS, STALE_GRACE_MS };
+module.exports = { rolePermissions, OrchSpawner, RECONCILE_TICK_MS, NUDGE_DEBOUNCE_MS, STALE_GRACE_MS };
