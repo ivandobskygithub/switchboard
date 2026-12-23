@@ -573,6 +573,17 @@ class OrchSpawner {
 
   _roleCfg(run, role) { return run.roles[role] || {}; }
 
+  /**
+   * What a role's Claude session may do. Nobody watches its terminal, so by
+   * default nothing may ask: its tools are approved up front and everything
+   * else is refused, which the agent sees and works around. The user's own deny
+   * rules still win, unlike with bypassPermissions.
+   */
+  _permissions(roleCfg) {
+    const permissionMode = roleCfg.permissionMode || proto.UNATTENDED_MODE;
+    return { permissionMode, allowedTools: permissionMode === proto.UNATTENDED_MODE ? proto.UNATTENDED_TOOLS : undefined };
+  }
+
   // One resolver for the session options of every dispatch path, so policy
   // decisions (permission mode, protocol access, MCP) can't drift apart.
   _sessionOptions(projectPath, run, task, role, cwd, initialPrompt, extraSystemPrompt) {
@@ -585,7 +596,7 @@ class OrchSpawner {
     const harness = this._harnessFor(profileId);
     return {
       profileId: profileId || undefined,
-      permissionMode: roleCfg.permissionMode || 'acceptEdits',
+      ...this._permissions(roleCfg),
       initialPrompt: this._command(initialPrompt, harness),
       // Claude sessions are titled through their seeded transcript.
       sessionName: harness === 'claude' ? undefined : `${task.id} ${role}: ${task.title}`.replace(/\s+/g, ' ').slice(0, 100),

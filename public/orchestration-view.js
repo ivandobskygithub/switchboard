@@ -729,8 +729,9 @@ async function showNewRunDialog() {
   // it can run commands at all. Pi does not ask; this is for Claude targets.
   const permissionSel = document.createElement('select');
   for (const [v, label] of [
-    ['acceptEdits', 'Accept edits, ask before commands'],
-    ['auto', 'Auto: routine commands run, risky ones ask'],
+    ['dontAsk', 'Never ask: files and commands allowed, the rest refused'],
+    ['acceptEdits', 'Accept edits, wait for me before commands'],
+    ['auto', 'Auto: Claude judges each command, may still wait for me'],
     ['bypassPermissions', 'Run everything without asking'],
   ]) permissionSel.appendChild(new Option(label, v));
   field('Permissions of Claude workers and reviewers', permissionSel);

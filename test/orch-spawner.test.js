@@ -70,7 +70,9 @@ test('ready leaf task gets a worker session and moves to in_progress', async () 
     assert.equal(call.cwd, project); // isolation none
     assert.equal(call.isNew, false); // seeded jsonl → resume
     assert.equal(call.opts.profileId, 'deepseek');
-    assert.equal(call.opts.permissionMode, 'acceptEdits');
+    // Unattended: nothing may ask, so its tools are approved up front.
+    assert.equal(call.opts.permissionMode, 'dontAsk');
+    assert.match(call.opts.allowedTools, /\bBash\b.*\bEdit\b/);
     assert.equal(call.opts.initialPrompt, `/sb-work ${run.id} T-1`);
     assert.match(call.opts.appendSystemPrompt, /worker/);
     assert.equal(calls.seeds[0].slug, run.id);

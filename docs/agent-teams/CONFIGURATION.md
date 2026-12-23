@@ -60,7 +60,7 @@ Everything is configured in `run.json` (created from the New-run dialog or
 |---|---|---|
 | `profileId` | global default profile | The model profile for this role's sessions. `null` = use Switchboard's default. |
 | `maxConcurrent` | worker 4, reviewer 2 | Max simultaneous sessions for the role. Capped at 16. |
-| `permissionMode` | `acceptEdits` | Optional. For Claude targets: `default`, `acceptEdits`, `auto`, `dontAsk` or `bypassPermissions`. |
+| `permissionMode` | workers and reviewers `dontAsk`, master `acceptEdits` | Optional. For Claude targets: `default`, `acceptEdits`, `auto`, `dontAsk` or `bypassPermissions`. |
 
 `worker.maxConcurrent` is the **global ceiling** for all worker tasks; per-tier
 caps apply underneath it.
@@ -101,8 +101,8 @@ Reviewer: `task.reviewerProfileId` → `tiers[...].reviewerProfileId` →
 | Tier | Model | Why |
 |---|---|---|
 | trivial | local Qwen / Haiku | boilerplate, renames, doc edits — run wide |
-| low | DeepSeek V4 Flash | simple, well-specified changes |
-| medium | DeepSeek V4 | the bulk of implementation |
+| low | DeepSeek V4.1 Flash | simple, well-specified changes |
+| medium | DeepSeek V4.1 Flash | the bulk of implementation |
 | high | Opus | subtle logic, concurrency, security-sensitive |
 | critical | Opus (+ Opus review) | anything where a wrong merge is expensive |
 
@@ -265,9 +265,11 @@ A **profile**, shown as a *launch target* in Switchboard, names a CLI (`harness`
 vars they need. Roles and tiers may mix CLIs freely: Fable under Claude Code as
 master, Qwen under Pi as worker, DeepSeek under Pi as reviewer.
 
-Pi runs commands without asking. Claude workers follow the role's
-`permissionMode`; with `acceptEdits` one waits at its first shell command until
-someone answers in its terminal.
+Workers and reviewers never wait for an answer. Pi runs commands without asking.
+Claude workers run in `dontAsk` with the shell and file tools approved: anything
+else is refused, and your own deny rules still apply. They can run any command in
+their worktree, so add deny rules for what they must not touch. With
+`acceptEdits` a worker waits in its terminal at its first shell command.
 
 For Claude targets on another backend these vars matter:
 

@@ -44,7 +44,7 @@ const TERMINAL_THEMES = {
   },
   light: {
     label: 'Light',
-    background: '#fafafa', foreground: '#1d1d1f', cursor: '#1d1d1f', selectionBackground: '#cdd6e3',
+    background: '#fafafa', foreground: '#1d1d1f', cursor: '#1d1d1f', cursorAccent: '#fafafa', selectionBackground: '#cdd6e3',
     black: '#1d1d1f', red: '#c0392b', green: '#27867a', yellow: '#9c6a00', blue: '#1f6feb', magenta: '#a347b9', cyan: '#0e7c86', white: '#1d1d1f',
     brightBlack: '#6b6b70', brightRed: '#d63b32', brightGreen: '#2ea88a', brightYellow: '#b87900', brightBlue: '#3a7eed', brightMagenta: '#bb56cf', brightCyan: '#1a8e96', brightWhite: '#1d1d1f',
   },

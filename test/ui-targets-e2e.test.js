@@ -41,6 +41,9 @@ function sandbox() {
     { type: 'user', cwd: project, sessionId: id, message: { role: 'user', content: 'Original request here' }, uuid: 'u1', timestamp: new Date().toISOString() },
     { type: 'assistant', cwd: project, sessionId: id, message: { role: 'assistant', content: [{ type: 'text', text: 'Halfway there' }] }, uuid: 'a1', timestamp: new Date().toISOString() },
   ].map(l => JSON.stringify(l) + '\n').join(''));
+  // A set-up Claude Code that trusts the project, as on a real machine. Its
+  // worktrees are not listed: they have to be covered by the project.
+  fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ hasCompletedOnboarding: true, theme: 'dark', projects: { [slash(project)]: { hasTrustDialogAccepted: true } } }));
   let model = 'local/qwen';
   const env = { PI_CODING_AGENT_DIR: agentDir };
   if (LIVE) {
@@ -145,8 +148,9 @@ test('targets, store and handover work in the real app', { timeout: 170_000, ski
     await app.screenshot(path.join(shots, 'team-dialog.png'));
     await cdp.eval(`document.querySelectorAll('.orch-modal-overlay, .orch-new-run-modal').forEach(e => e.remove())`);
 
-    // A real worker on Pi: Switchboard gives it a worktree and /sb-work, it
-    // implements the task, commits and asks for review.
+    // Real workers on the same model, one under Pi and one under Claude Code:
+    // each gets a worktree and /sb-work, implements its task, commits and asks
+    // for review. Nobody answers a prompt here, so a worker that asks fails this.
     if (LIVE) {
       const { execFileSync } = require('child_process');
       const proto = require('../orch-protocol');
@@ -154,16 +158,22 @@ test('targets, store and handover work in the real app', { timeout: 170_000, ski
       git('init', '-q', '-b', 'main'); git('config', 'user.email', 't@example.com'); git('config', 'user.name', 't');
       fs.writeFileSync(path.join(project, 'README.md'), 'demo\n');
       git('add', '.'); git('commit', '-qm', 'init');
-      const role = { profileId: target.id };
-      const { run } = proto.createRun(project, { title: 'live', roles: { master: role, worker: role, reviewer: role }, policy: { autoSpawnReviewers: false } });
-      proto.writeTask(project, run.id, { id: 'T-1', title: 'Add sum.js', status: 'ready', kind: 'leaf', spec: 'tasks/T-1.spec.md', acceptance: ['sum(2, 3) is 5'] });
-      fs.writeFileSync(path.join(project, '.switchboard', 'runs', run.id, 'tasks', 'T-1.spec.md'), '# Add sum.js\n\nCreate sum.js in the worktree root exporting sum(a, b): module.exports = { sum };\nNo other files are needed.\n');
-      proto.writeRun(project, { ...proto.readRun(project, run.id), status: 'active' });
+      const claude = await cdp.eval(`window.api.getPiModels().then(r => window.api.profiles.save((({ key, summary, ...p }) => ({ ...p, id: 'live-claude' }))(window.piTargetPresets(r).find(p => p.harness === 'claude')))).then(() => window.api.profiles.list()).then(d => d.profiles.find(p => p.harness === 'claude'))`);
+      const roles = (id) => Object.fromEntries(['master', 'worker', 'reviewer'].map(r => [r, { profileId: id }]));
+      const runs = [['pi', target.id, 'sum'], ['claude', claude.id, 'mul']].map(([cli, id, fn]) => {
+        const { run } = proto.createRun(project, { title: `live ${cli}`, roles: roles(id), policy: { autoSpawnReviewers: false } });
+        proto.writeTask(project, run.id, { id: 'T-1', title: `Add ${fn}.js`, status: 'ready', kind: 'leaf', spec: 'tasks/T-1.spec.md', acceptance: [`node -e "require('./${fn}').${fn}(2, 3)" exits 0`] });
+        fs.writeFileSync(path.join(project, '.switchboard', 'runs', run.id, 'tasks', 'T-1.spec.md'), `# Add ${fn}.js\n\nCreate ${fn}.js in the worktree root exporting ${fn}(a, b): module.exports = { ${fn} };\nNo other files are needed. Run the acceptance command before you commit.\n`);
+        proto.writeRun(project, { ...proto.readRun(project, run.id), status: 'active' });
+        return { cli, id: run.id, fn };
+      });
       await cdp.eval(`window.api.orchestration.watchProjects([${js(project)}])`);
-      const task = await waitUntil(() => { const t = proto.readTask(project, run.id, 'T-1'); return t.status === 'needs_review' && t; }, { label: 'worker on Pi to ask for review', timeoutMs: 100_000 });
-      assert.match(git('show', `${task.branch}:sum.js`), /module\.exports/);
-      const worker = await cdp.eval(`window.api.store.list({ kind: 'team' }).then(l => l[0])`);
-      assert.deepEqual([worker.role, worker.taskId, worker.harness], ['worker', 'T-1', 'pi']);
+      for (const { cli, id, fn } of runs) {
+        const task = await waitUntil(() => { const t = proto.readTask(project, id, 'T-1'); return t.status === 'needs_review' && t; }, { label: `worker on ${cli} to ask for review`, timeoutMs: 100_000 });
+        assert.match(git('show', `${task.branch}:${fn}.js`), /module\.exports/);
+      }
+      const workers = await cdp.eval(`window.api.store.list({ kind: 'team' })`);
+      assert.deepEqual(workers.map(w => [w.role, w.harness]).sort(), [['worker', 'claude'], ['worker', 'pi']]);
     }
   } catch (err) {
     let log = '';
