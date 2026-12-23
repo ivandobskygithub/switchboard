@@ -32,7 +32,7 @@ function closed(stream) {
   });
 }
 
-function createVoiceRecordings({ dir, log = console, createWriteStream = fs.createWriteStream }) {
+function createVoiceRecordings({ dir, log = console, createWriteStream = fs.createWriteStream, ensureServer = async () => {}, timeoutMs = 120_000 }) {
   const recordings = new Map();
   let count = 0;
 
@@ -132,7 +132,9 @@ function createVoiceRecordings({ dir, log = console, createWriteStream = fs.crea
         await fs.promises.readFile(file),
         Buffer.from(`${field('language', language)}${field('response_format', 'json')}${field('temperature', '0')}\r\n--${boundary}--\r\n`),
       ]);
-      const result = await new Promise((resolve, reject) => {
+      // Opus is about 16 bytes per millisecond: allow the length of the audio on top.
+      const limit = timeoutMs + body.length / 16;
+      const send = () => new Promise((resolve, reject) => {
         const req = http.request({
           host: String(host).replace(/^\[|\]$/g, ''), port, path: '/inference', method: 'POST',
           headers: { 'Content-Type': 'multipart/form-data; boundary=' + boundary, 'Content-Length': body.length },
@@ -146,9 +148,19 @@ function createVoiceRecordings({ dir, log = console, createWriteStream = fs.crea
             try { resolve(JSON.parse(text)); } catch { resolve({ text }); }
           });
         });
+        const timer = setTimeout(() => req.destroy(new Error(`no answer from the whisper server after ${Math.round(limit / 1000)}s`)), limit);
+        req.on('close', () => clearTimeout(timer));
         req.on('error', reject);
         req.end(body);
       });
+      let result;
+      try { result = await send(); } catch (err) {
+        // The server is gone or restarting: bring it back and try once more.
+        if (!/^(ECONNREFUSED|ECONNRESET|EPIPE)$/.test(err?.code || '')) throw err;
+        log.warn('[voice] whisper server unreachable, retrying:', err.message);
+        await ensureServer();
+        result = await send();
+      }
       return { ok: true, transcript: result?.text || result?.transcription || result?.transcript || '' };
     } catch (err) {
       log.warn('[voice] transcribe-file failed:', err?.message);

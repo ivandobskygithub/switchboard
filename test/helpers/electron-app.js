@@ -40,7 +40,7 @@ class Cdp {
       setTimeout(() => {
         if (this.pending.has(id)) {
           this.pending.delete(id);
-          reject(new Error(`CDP timeout: ${method}`));
+          reject(new Error(`CDP timeout: ${method} ${String(params.expression || '').slice(0, 160)}`));
         }
       }, 15_000);
     });

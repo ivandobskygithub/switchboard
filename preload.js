@@ -35,6 +35,8 @@ contextBridge.exposeInMainWorld('api', {
   getProjects: (showArchived) => ipcRenderer.invoke('get-projects', showArchived),
   getHarnesses: () => ipcRenderer.invoke('get-harnesses'),
   getCodexModels: () => ipcRenderer.invoke('get-codex-models'),
+  sessionsToReopen: () => ipcRenderer.invoke('sessions-to-reopen'),
+  sessionsReopened: () => ipcRenderer.invoke('sessions-reopened'),
   getActiveSessions: () => ipcRenderer.invoke('get-active-sessions'),
   getActiveTerminals: () => ipcRenderer.invoke('get-active-terminals'),
   stopSession: (id) => ipcRenderer.invoke('stop-session', id),
@@ -211,7 +213,6 @@ contextBridge.exposeInMainWorld('api', {
   resizeTerminal: (id, cols, rows) => ipcRenderer.send('terminal-resize', id, cols, rows),
   closeTerminal: (id) => ipcRenderer.send('close-terminal', id),
   voiceLog: (level, event, data) => ipcRenderer.send('voice-log', level, event, data),
-  voiceSaveWav: (bytes) => ipcRenderer.invoke('voice-save-wav', bytes),
   // Streamed-to-disk recording — main process owns the file lifecycle.
   // start() returns { ok, recordingId, path }; chunk(...) is fire-and-
   // forget; stop() and cancel() return { ok, ... }. transcribeFile()

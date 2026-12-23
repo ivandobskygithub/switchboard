@@ -85,3 +85,22 @@ test('no other file, and no other machine', async () => {
   assert.match((await v.transcribe(file, { host: 'example.com' })).error, /this machine/);
   assert.match((await v.transcribe(file, { language: 'en\r\nX: y' })).error, /language/);
 });
+
+test('a server that never answers is given up on; one that restarts is retried', async () => {
+  const start = async (server) => { await new Promise(r => server.listen(0, '127.0.0.1', r)); return server.address().port; };
+  const mute = http.createServer(() => {});
+  const { v, dir } = make({ timeoutMs: 100 });
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'a.webm'); fs.writeFileSync(file, 'x');
+  const r = await within(v.transcribe(file, { port: await start(mute) }));
+  assert.match(r.error, /no answer/);
+  mute.closeAllConnections(); mute.close();
+
+  const good = http.createServer((req, res) => { req.resume(); req.on('end', () => res.end('{"text":"back"}')); });
+  const port = await start(good);
+  await new Promise(r2 => { good.closeAllConnections(); good.close(r2); });
+  let asked = 0;
+  const second = createVoiceRecordings({ dir: () => dir, log: quiet, ensureServer: async () => { asked++; await new Promise(r2 => good.listen(port, '127.0.0.1', r2)); } });
+  assert.deepEqual([(await within(second.transcribe(file, { port }))).transcript, asked], ['back', 1]);
+  good.closeAllConnections(); good.close();
+});

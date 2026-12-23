@@ -84,7 +84,11 @@ let _state = {
   pid: null,
 };
 let _child = null;
+let _spawn = spawn;
+let _starting = null;       // the start() under way, shared by its callers
+let _restartTimer = null;
 let _restartCount = 0;
+let _healthTimeoutMs = HEALTH_TIMEOUT_MS;
 let _stopping = false;
 let _logger = null;
 let _settings = {};
@@ -165,9 +169,9 @@ function probe(host, port, timeoutMs) {
   });
 }
 
-async function waitUntilReady(host, port, deadlineMs) {
+async function waitUntilReady(host, port, deadlineMs, alive = () => true) {
   const deadline = Date.now() + deadlineMs;
-  while (Date.now() < deadline) {
+  while (Date.now() < deadline && alive()) {
     if (await probe(host, port, 1500)) return true;
     await new Promise(r => setTimeout(r, 400));
   }
@@ -178,7 +182,17 @@ async function detectExternal(host, port) {
   // If something already responds on the configured port, treat it as
   // externally-managed (e.g. user installed the scheduled task, or runs
   // whisper-server themselves) and don't spawn our own.
-  return probe(host, port, 1000);
+  // It has to say so: another program on the port would only fail every request.
+  return new Promise((resolve) => {
+    const req = http.get({ host, port, path: '/', timeout: 1500 }, (res) => {
+      let page = '';
+      res.on('data', (d) => { if (page.length < 65536) page += d; });
+      res.on('end', () => resolve(/whisper/i.test(page)));
+      res.on('error', () => resolve(false));
+    });
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => { req.destroy(); resolve(false); });
+  });
 }
 
 async function spawnChild() {
@@ -219,7 +233,7 @@ async function spawnChild() {
     '-m', model,
     '--host', _state.host,
     '--port', String(_state.port),
-    // -1 lets ggml pick CPU thread count; default 4 is usually fine on modern boxes.
+    // whisper's own default is 4.
     '--threads', String(Math.max(4, Math.min(16, os.cpus().length || 4))),
     // Accept any audio format the renderer sends — whisper.cpp's server
     // only natively reads WAV, but with --convert it shells out to ffmpeg
@@ -230,7 +244,7 @@ async function spawnChild() {
   ];
   if (_settings.extraArgs && Array.isArray(_settings.extraArgs)) args.push(..._settings.extraArgs);
 
-  const child = spawn(binary, args, {
+  const child = _spawn(binary, args, {
     cwd: path.dirname(binary),
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -254,39 +268,94 @@ async function spawnChild() {
   child.on('exit', (code, signal) => {
     if (_logger) _logger.info(`[whisper] child exited code=${code} signal=${signal}`);
     writeDiskLog(`[lifecycle] child exited code=${code} signal=${signal}`);
+    // One we stopped, or already replaced: its successor is not to be touched.
+    if (_child !== child) return;
     _child = null;
     if (_stopping) return;
     // Unexpected exit → backoff restart.
     const delay = RESTART_BACKOFF_MS[Math.min(_restartCount, RESTART_BACKOFF_MS.length - 1)];
     _restartCount++;
     setState({ status: 'error', error: `whisper-server exited (${code}); restarting in ${delay}ms`, pid: null });
-    setTimeout(() => { if (!_stopping) spawnChild(); }, delay);
+    // start() looks at the port first: the usual reason for an exit right away
+    // is another whisper-server on it, which we can simply use.
+    clearTimeout(_restartTimer);
+    _restartTimer = setTimeout(() => { if (!_stopping) start().catch(() => {}); }, delay);
   });
   child.on('error', (err) => {
     if (_logger) _logger.error('[whisper] spawn error:', err.message);
+    if (_child !== child) return;
+    if (!child.pid) _child = null; // never started, so there is no exit to come
     setState({ status: 'error', error: err.message, pid: null });
   });
 
-  const ready = await waitUntilReady(_state.host, _state.port, HEALTH_TIMEOUT_MS);
-  if (ready) {
+  const alive = () => _child === child;
+  const markReady = () => {
     _restartCount = 0;
     setState({ status: 'ready', error: null });
     if (_logger) _logger.info(`[whisper] ready at http://${_state.host}:${_state.port}`);
-  } else {
-    setState({ status: 'error', error: 'whisper-server failed to respond within timeout' });
-  }
+  };
+  const ready = await waitUntilReady(_state.host, _state.port, _healthTimeoutMs, alive);
+  if (!alive()) return; // its exit was reported
+  if (ready) { markReady(); return; }
+  setState({ status: 'error', error: 'whisper-server is taking long to load its model' });
+  // A big model on a slow disk still gets there: keep looking.
+  waitUntilReady(_state.host, _state.port, Infinity, alive).then((ok) => { if (ok && alive()) markReady(); });
 }
 
+/** Stops our own server; resolves once it is gone and the port is free. */
 function killChild() {
   _stopping = true;
+  clearTimeout(_restartTimer);
+  let gone = Promise.resolve();
   if (_child) {
-    try { _child.kill(); } catch {}
+    const child = _child;
     _child = null;
+    gone = new Promise((resolve) => { child.once('exit', resolve); setTimeout(resolve, 5000).unref(); });
+    try { child.kill(); } catch {}
   }
-  setState({ status: 'stopped', pid: null, managedBy: 'none' });
+  const external = _state.managedBy === 'external';
+  setState({ status: 'stopped', pid: null, managedBy: 'none', error: external ? 'Disconnected. This server was not started by Switchboard and keeps running.' : null });
+  return gone;
 }
 
-async function start() {
+async function restart() {
+  await killChild();
+  // A start under way sees the stop and ends; ours must not join it.
+  if (_starting) await _starting.catch(() => {});
+  return start();
+}
+
+function start() {
+  if (!_starting) _starting = doStart().finally(() => { _starting = null; });
+  return _starting;
+}
+
+/** For a request that found nobody listening; leaves a server stopped by hand alone. */
+async function ensureReady() {
+  if (_stopping || await probe(_state.host, _state.port, 1500)) return;
+  // A server that just died may not have been reported yet: then the wait ends
+  // with its exit and a new one is started.
+  if (_child && await waitUntilReady(_state.host, _state.port, _healthTimeoutMs, () => !!_child)) return;
+  if (!_child) await start();
+}
+
+/** The page uses a new port at once, so the server has to move with it. */
+async function applySettings(next) {
+  const place = () => JSON.stringify([_settings.host || DEFAULT_HOST, _settings.port || DEFAULT_PORT, _settings.binaryPath || '', _settings.modelPath || '']);
+  const before = place();
+  _settings = { ..._settings, ...(next || {}) };
+  if (place() !== before && !_stopping) restart().catch(() => {});
+}
+
+/** Notice a server that came up after we last looked. */
+async function refresh() {
+  if (!_stopping && !_child && !_starting && _state.status !== 'ready' && await detectExternal(_state.host, _state.port)) await start();
+  return getStatus();
+}
+
+async function doStart() {
+  clearTimeout(_restartTimer);
+  if (_child) return;
   _stopping = false;
   setState({ port: _settings.port || DEFAULT_PORT, host: _settings.host || DEFAULT_HOST });
 
@@ -329,7 +398,7 @@ async function init({ log, app, getMainWindow, ipcMain, getVoiceSettings }) {
   // passes a getter so this module stays decoupled.
   _settings = (typeof getVoiceSettings === 'function' ? getVoiceSettings() : null) || {};
 
-  ipcMain.handle('whisper:status', () => getStatus());
+  ipcMain.handle('whisper:status', () => refresh());
   // Quick ping — useful for the settings panel "Test connection" button.
   // Returns whether the configured host:port responds to HTTP.
   ipcMain.handle('whisper:ping', async () => {
@@ -338,9 +407,9 @@ async function init({ log, app, getMainWindow, ipcMain, getVoiceSettings }) {
   });
   ipcMain.handle('whisper:start', async () => { await start(); return getStatus(); });
   ipcMain.handle('whisper:stop', () => { killChild(); return getStatus(); });
-  ipcMain.handle('whisper:restart', async () => { killChild(); _stopping = false; await start(); return getStatus(); });
+  ipcMain.handle('whisper:restart', async () => { await restart(); return getStatus(); });
   ipcMain.handle('whisper:update-settings', async (_e, next) => {
-    _settings = { ..._settings, ...(next || {}) };
+    await applySettings(next);
     return { ok: true };
   });
 
@@ -360,9 +429,12 @@ async function init({ log, app, getMainWindow, ipcMain, getVoiceSettings }) {
 module.exports = {
   init,
   start,
+  restart,
   killChild,
+  ensureReady,
   getStatus,
   // Exposed for tests
-  _internal: { findBinary, findModel, modelSearchPaths, probe, waitUntilReady },
+  _internal: { findBinary, findModel, modelSearchPaths, probe, waitUntilReady, refresh, applySettings,
+    configure: (o) => { _settings = o.settings; _spawn = o.spawn || spawn; _healthTimeoutMs = o.healthTimeoutMs || HEALTH_TIMEOUT_MS; } },
   DEFAULT_PORT, DEFAULT_HOST,
 };

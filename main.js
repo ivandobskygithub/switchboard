@@ -76,6 +76,8 @@ if (!app.isPackaged) {
 // Electron apps (or node-pty inside them) to malfunction, and pins a UTF-8
 // LC_CTYPE when the launch environment has no locale. See pty-env.js.
 const { buildPtyEnv } = require('./pty-env');
+const { createOpenSessions } = require('./open-sessions');
+const { spawnPty, trackMouseModes } = require('./pty-host');
 const cleanPtyEnv = buildPtyEnv(process.env);
 const { shouldStartFresh, shouldBlockArchivedSession } = require('./session-launch');
 const { createTerminalActivity } = require('./terminal-activity');
@@ -314,6 +316,7 @@ function createWindow() {
   });
 
   mainWindow.on('closed', () => {
+    sessionsToReopen().freeze(); // they end because the app does
     // On macOS the app stays alive in the dock after the last window closes.
     // Kill all running PTY processes so orphaned `claude` processes don't
     // accumulate in the background with no way for the user to interact.
@@ -1326,6 +1329,15 @@ ipcMain.handle('restart-task', (_event, projectPath, label) => taskManager.resta
 ipcMain.on('task-input', (_event, projectPath, label, data) => taskManager.sendInput(projectPath, label, data));
 ipcMain.on('task-resize', (_event, projectPath, label, cols, rows) => taskManager.resize(projectPath, label, cols, rows));
 
+// --- IPC: reopen the sessions of the last run ---
+let _openSessions = null;
+function sessionsToReopen() {
+  if (!_openSessions) _openSessions = createOpenSessions({ getSetting, setSetting });
+  return _openSessions;
+}
+ipcMain.handle('sessions-to-reopen', () => ((getSetting('global') || {}).reopenSessions === false ? null : sessionsToReopen().previous()));
+ipcMain.handle('sessions-reopened', () => { sessionsToReopen().restored(); });
+
 // --- IPC: get-active-sessions ---
 ipcMain.handle('get-active-sessions', () => {
   const active = [];
@@ -1356,6 +1368,8 @@ ipcMain.handle('stop-session', (_event, sessionId) => {
   const session = activeSessions.get(sessionId);
   if (!session || session.exited) return { ok: false, error: 'not running' };
   session.stopRequested = true;
+  // Now, not when it is gone: the app may be closed in between.
+  if (!session.isPlainTerminal) sessionsToReopen().remove(sessionId);
   session.pty.kill();
   return { ok: true };
 });
@@ -1455,6 +1469,11 @@ async function openTerminalImpl(sessionId, projectPath, isNew, sessionOptions) {
     // If TUI is in alternate screen mode, send escape to switch into it
     if (session.altScreen && !session.isPlainTerminal) {
       mainWindow.webContents.send('terminal-data', sessionId, '\x1b[?1049h');
+    }
+    // The request for the mouse may have dropped out of the buffer; without it
+    // the wheel would do nothing.
+    if (session.mouseModes.size) {
+      mainWindow.webContents.send('terminal-data', sessionId, `\x1b[?${[...session.mouseModes].join(';')}h`);
     }
 
     // Send buffered output for reattach
@@ -1625,7 +1644,7 @@ async function openTerminalImpl(sessionId, projectPath, isNew, sessionOptions) {
         TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'iTerm.app', TERM_PROGRAM_VERSION: '3.6.6', FORCE_COLOR: '3', ITERM_SESSION_ID: '1',
       };
       delete terminalEnv.CLAUDECODE;
-      ptyProcess = pty.spawn(shell, shellArgs(shell, undefined, shellExtraArgs), {
+      ptyProcess = spawnPty(pty, shell, shellArgs(shell, undefined, shellExtraArgs), {
         name: 'xterm-256color',
         cols: 120,
         rows: 30,
@@ -1691,7 +1710,7 @@ async function openTerminalImpl(sessionId, projectPath, isNew, sessionOptions) {
         ptyEnv.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS = '1';
       }
 
-      ptyProcess = pty.spawn(shell, ptyArgs(shell, built.command, shellExtraArgs), {
+      ptyProcess = spawnPty(pty, shell, ptyArgs(shell, built.command, shellExtraArgs), {
         name: 'xterm-256color',
         cols: 120,
         rows: 30,
@@ -1709,7 +1728,7 @@ async function openTerminalImpl(sessionId, projectPath, isNew, sessionOptions) {
 
   const session = {
     pty: ptyProcess, rendererAttached: true, exited: false,
-    outputBuffer: [], outputBufferSize: 0, altScreen: false,
+    outputBuffer: [], outputBufferSize: 0, altScreen: false, mouseModes: new Set(),
     projectPath, firstResize: true,
     projectFolder, knownJsonlFiles, sessionSlug,
     isPlainTerminal, runtime: runtimeId, forkFrom: sessionOptions?.forkFrom || null,
@@ -1742,6 +1761,8 @@ async function openTerminalImpl(sessionId, projectPath, isNew, sessionOptions) {
   activeSessions.set(sessionId, session);
   if (!isPlainTerminal) {
     const orch = sessionOptions?.orchestration || null;
+    // A team restarts its own workers, and a schedule runs again when it is due.
+    if (!orch && !sessionOptions?.scheduleId) sessionsToReopen().add(sessionId, projectPath);
     appStore.attempt(s => s.recordLaunch(sessionId, {
       harness: runtimeId, targetId: target?.id || null, picked: targetPicked, model: target?.model || null,
       title: sessionOptions?.sessionName || null, projectPath, cwd: projectPath,
@@ -1901,6 +1922,7 @@ async function openTerminalImpl(sessionId, projectPath, isNew, sessionOptions) {
 
     // Track alternate screen mode (only if data contains the marker)
     if (data.includes('\x1b[?')) {
+      trackMouseModes(session.mouseModes, data);
       if (data.includes('\x1b[?1049h') || data.includes('\x1b[?47h')) {
         session.altScreen = true;
         log.info(`[altscreen] session=${currentId} ON`);
@@ -1953,6 +1975,7 @@ async function openTerminalImpl(sessionId, projectPath, isNew, sessionOptions) {
         mainWindow.webContents.send('process-exited', sessionId, exitCode, signal, stopRequested);
       }
     }
+    if (!isPlainTerminal && !appIsQuitting) sessionsToReopen().remove(realId, sessionId);
     activeSessions.delete(realId);
     // Clean up the original key too in case transition detection hasn't run yet
     activeSessions.delete(sessionId);
@@ -1987,42 +2010,6 @@ ipcMain.on('voice-log', (_event, level, event, data) => {
   }
 });
 
-// --- IPC: voice-save-wav (belt-and-braces) ---
-// The renderer hands us the encoded WAV before it submits to whisper.
-// We persist it under userData/voice-tmp/ so a failed transcription or
-// inject still leaves the actual audio behind. Old files are pruned on
-// each save (keep last 20) so disk doesn't grow unboundedly. Returns
-// the absolute path; renderer surfaces it in the failure indicator.
-ipcMain.handle('voice-save-wav', async (_event, bytes) => {
-  try {
-    const fsp = require('fs').promises;
-    const fs = require('fs');
-    const path = require('path');
-    const dir = path.join(app.getPath('userData'), 'voice-tmp');
-    fs.mkdirSync(dir, { recursive: true });
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const file = path.join(dir, `dictation-${stamp}.wav`);
-    // bytes arrives as a Uint8Array via structured clone; Buffer.from
-    // accepts ArrayBufferView so this is a zero-copy wrap.
-    const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    await fsp.writeFile(file, buf);
-    // Prune: keep newest 20.
-    try {
-      const entries = (await fsp.readdir(dir))
-        .filter(n => n.endsWith('.wav'))
-        .map(n => ({ n, t: fs.statSync(path.join(dir, n)).mtimeMs }))
-        .sort((a, b) => b.t - a.t);
-      for (const e of entries.slice(20)) {
-        try { await fsp.unlink(path.join(dir, e.n)); } catch {}
-      }
-    } catch {}
-    return { ok: true, path: file };
-  } catch (err) {
-    log.warn('[voice] save-wav failed:', err && err.message);
-    return { ok: false, error: err && err.message };
-  }
-});
-
 // --- IPC: voice-record-* — main owns the recording file lifecycle ---
 //
 // Why these live in main: when audio capture state lived in the renderer
@@ -2040,12 +2027,11 @@ ipcMain.handle('voice-save-wav', async (_event, bytes) => {
 //   stop(id)           → close file, return { ok, path, sizeBytes }
 //   cancel(id)         → close + delete, return { ok }
 //
-// One concurrent recording per renderer is enough — the hotkey state
-// machine guarantees no overlap, but we still defensively reject a
-// second start while one is open.
+// The page's hotkey state machine keeps recordings from overlapping.
 
 const voiceRecordings = require('./voice-recordings').createVoiceRecordings({
   dir: () => path.join(app.getPath('userData'), 'voice-tmp'), log,
+  ensureServer: () => whisperManager.ensureReady(),
 });
 ipcMain.handle('voice-record-start', () => voiceRecordings.start());
 ipcMain.handle('voice-record-chunk', (_event, id, seq, bytes) => voiceRecordings.chunk(id, seq, bytes));
@@ -2244,6 +2230,7 @@ function resolvePendingLaunches(candidatePaths) {
       session.realSessionId = realId;
       session.pendingLaunch = null;
       appStore.attempt(s => s.rekeyNative(tempId, realId));
+      sessionsToReopen().rekey(tempId, realId);
       activeSessions.delete(tempId);
       activeSessions.set(realId, session);
       if (session.projectId) {
@@ -2617,7 +2604,7 @@ function startScheduleTicker() {
       app,
       ipcMain,
       getMainWindow: () => mainWindow,
-      getVoiceSettings: () => (getSetting('global') || {}).voice || {},
+      getVoiceSettings: () => (process.env.SB_UI_E2E ? { autoStart: false } : (getSetting('global') || {}).voice || {}),
     });
 
     // Re-index search if FTS table was recreated (e.g. tokenizer config change)
@@ -2641,6 +2628,7 @@ app.on('before-quit', () => {
   // unload. Do not report the shutdown kills as user-initiated terminal exits,
   // or that renderer cleanup would delete the descriptors before restart.
   appIsQuitting = true;
+  sessionsToReopen().freeze();
   // Shut down all MCP servers
   shutdownAllMcp();
   taskManager.shutdown();

@@ -8,12 +8,8 @@
 //        Alt-Tab and minimise; the hotkey is only active when Switchboard
 //        window is focused so we don't fight other apps.
 //
-// Audio: AudioWorklet captures raw Float32 mono PCM directly from the
-// MediaStreamSource → resample to 16 kHz via OfflineAudioContext → 16-bit
-// PCM WAV → save to disk (belt-and-braces) → POST to whisper-server's
-// /inference endpoint as multipart/form-data with field name "file".
-// We deliberately avoid MediaRecorder: WebM/Opus + decodeAudioData has
-// a long tail of silent-truncation failure modes for long dictations.
+// Audio: MediaRecorder's Opus chunks go to the main process, which appends
+// them to a file and hands that to whisper-server (see "Recording" below).
 //
 // Transcript is inserted via the existing `sendInput` IPC, identical to
 // typing. No auto-submit by default — the user presses Enter when ready.
@@ -23,7 +19,6 @@
   const DEFAULT_HOST = '127.0.0.1';
   const DEFAULT_HOTKEY_PTT = { key: 'AltRight' };       // KeyboardEvent.code
   const DEFAULT_HOTKEY_TOGGLE = { key: 'Space', ctrl: true, shift: true };
-  const TARGET_SAMPLE_RATE = 16000;  // whisper expects 16k mono
   const MIN_RECORDING_MS = 250;       // ignore accidental taps
 
   let _settings = {
@@ -37,7 +32,8 @@
   };
   let _serverState = { status: 'stopped', endpoint: null, error: null };
   let _state = {
-    mode: 'idle',         // 'idle' | 'recording-ptt' | 'recording-toggle' | 'transcribing'
+    mode: 'idle',         // 'idle' | 'recording-ptt' | 'recording-toggle' | 'testing' | 'stopping' | 'transcribing'
+    stopWanted: false,    // stop was asked for while the microphone was still opening
     pttKeyHeld: false,
     recorder: null,
     chunks: [],
@@ -91,7 +87,15 @@
     _state.indicator = el;
     return el;
   }
+  // One timer: the message of the last dictation must not hide the next one's
+  // "Listening" while the microphone is open.
+  let _hideTimer = null;
+  function hideIndicatorIn(ms) {
+    clearTimeout(_hideTimer);
+    _hideTimer = setTimeout(hideIndicator, ms);
+  }
   function showIndicator(text, hint, kind) {
+    clearTimeout(_hideTimer);
     const el = ensureIndicator();
     el.classList.remove('voice-recording', 'voice-transcribing', 'voice-error');
     if (kind) el.classList.add('voice-' + kind);
@@ -172,17 +176,21 @@
   async function startRecording() {
     if (!_settings.enabled) {
       showIndicator('Voice disabled', 'Enable in Global Settings → Voice', 'error');
-      setTimeout(hideIndicator, 1800);
+      hideIndicatorIn(1800);
       return false;
     }
     if (_serverState.status !== 'ready') {
+      // It may have come up since we were last told; main looks again.
+      try { _serverState = (await window.api.whisper.status()) || _serverState; } catch {}
+    }
+    if (_serverState.status !== 'ready') {
       showIndicator('Whisper not ready', _serverState.error || 'Starting up…', 'error');
-      setTimeout(hideIndicator, 2400);
+      hideIndicatorIn(2400);
       return false;
     }
     if (!(window.api && window.api.voiceRecord)) {
       showIndicator('Voice IPC unavailable', 'Restart Switchboard to load the latest preload', 'error');
-      setTimeout(hideIndicator, 4000);
+      hideIndicatorIn(4000);
       return false;
     }
 
@@ -193,7 +201,7 @@
       });
     } catch (err) {
       showIndicator('Microphone blocked', err.message, 'error');
-      setTimeout(hideIndicator, 2400);
+      hideIndicatorIn(2400);
       return false;
     }
     _state.stream = stream;
@@ -205,14 +213,14 @@
       recStart = await window.api.voiceRecord.start();
     } catch (err) {
       showIndicator('Recorder init failed', err.message || String(err), 'error');
-      setTimeout(hideIndicator, 3000);
+      hideIndicatorIn(3000);
       try { stream.getTracks().forEach(t => t.stop()); } catch {}
       _state.stream = null;
       return false;
     }
     if (!recStart || !recStart.ok) {
       showIndicator('Recorder init failed', (recStart && recStart.error) || 'unknown', 'error');
-      setTimeout(hideIndicator, 3000);
+      hideIndicatorIn(3000);
       try { stream.getTracks().forEach(t => t.stop()); } catch {}
       _state.stream = null;
       return false;
@@ -246,7 +254,7 @@
     } catch (err) {
       logVoice('error', 'mediarecorder-init-failed', { error: err.message || String(err) });
       showIndicator('Recorder init failed', err.message || String(err), 'error');
-      setTimeout(hideIndicator, 3000);
+      hideIndicatorIn(3000);
       try { stream.getTracks().forEach(t => t.stop()); } catch {}
       _state.stream = null;
       try { await window.api.voiceRecord.cancel(_state.recordingId); } catch {}
@@ -313,14 +321,23 @@
     recorder.onerror = (ev) => {
       logVoice('error', 'recorder-error', { error: (ev && ev.error && ev.error.message) || 'unknown' });
     };
+    // Stopped by itself: the microphone was unplugged or taken away. Transcribe
+    // what there is. finishRecorder() replaces this for a stop of our own.
+    recorder.onstop = () => {
+      if (_state.recorder !== recorder) return;
+      logVoice('warn', 'recorder-stopped-early', { ms: Date.now() - _state.startedAt });
+      stopAndTranscribe();
+    };
 
     try {
       recorder.start(MEDIA_RECORDER_CHUNK_MS);
     } catch (err) {
       logVoice('error', 'recorder-start-failed', { error: err.message || String(err) });
       showIndicator('Record start failed', err.message || String(err), 'error');
-      setTimeout(hideIndicator, 3000);
+      hideIndicatorIn(3000);
       teardownRecording();
+      try { await window.api.voiceRecord.cancel(_state.recordingId); } catch {}
+      _state.recordingId = null;
       return false;
     }
 
@@ -350,40 +367,50 @@
     }
   }
 
+  /** Stop the recorder and wait until main has every chunk. */
+  async function finishRecorder(recorder) {
+    try {
+      if (recorder.state !== 'inactive') {
+        const stopped = new Promise((resolve) => { recorder.onstop = resolve; });
+        recorder.stop();
+        await stopped;
+      }
+      // Yield once so the final ondataavailable invocation has a chance
+      // to enqueue onto the chunk chain (it fires async-after-onstop in
+      // some browsers), then drain the chain: main must not close the file
+      // before the tail chunk landed. Failures are in _state.chunkDropped.
+      await new Promise(r => setTimeout(r, 30));
+      await _state.chunkChain;
+    } catch {}
+  }
+
+  /** Throws when audio is missing: a partial transcript would look complete. */
+  function checkRecording(result, { elapsed, chunkDropped, chunksSent }) {
+    const { ok, error, sizeBytes = 0, chunksReceived = 0, orderError, writeError } = result || {};
+    if (!ok) throw new Error(`recording could not be closed: ${error || 'unknown'}`);
+    if (orderError) throw new Error(`audio capture out-of-order: ${orderError}`);
+    if (writeError) throw new Error(`audio write error: ${writeError}`);
+    if (chunkDropped) throw new Error('audio capture dropped a chunk — recording corrupted');
+    if (sizeBytes < 256) throw new Error(`recording file is empty (${sizeBytes} bytes for ${(elapsed / 1000).toFixed(1)}s)`);
+    if (chunksSent !== chunksReceived) throw new Error(`chunk parity mismatch: sent=${chunksSent} received=${chunksReceived}`);
+  }
+
   async function stopAndTranscribe() {
-    if (_state.mode === 'transcribing' || _state.mode === 'idle') return;
-    if (!_state.recorder || !_state.recordingId) return;
+    if (!_state.mode.startsWith('recording-')) return;
+    if (!_state.recorder || !_state.recordingId) { _state.stopWanted = true; return; }
+    // From here on a second stop (key, focus loss, failed chunk) does nothing;
+    // two at once closed the file before its last chunk arrived.
+    _state.mode = 'stopping';
+    // The text belongs to the session in view now, not to the one in view when
+    // the transcript comes back.
+    const target = currentTarget();
     const elapsed = Date.now() - _state.startedAt;
     const recordingId = _state.recordingId;
     const recordingPath = _state.recordingPath;
     const recorderMime = _state.recorderMime;
 
-    // 1. Stop MediaRecorder. ondataavailable still fires once with the
-    //    final tail chunk. Wait for the recorder to enter 'inactive'
-    //    state via the onstop callback so we know the last chunk has been
-    //    *queued* onto the serial chunk chain, then await the chain itself
-    //    so every chunk has reached main and been ack'd before we close
-    //    the file. Without draining the chain explicitly, a slow ack could
-    //    leave the tail chunk in flight when we call stop() — main would
-    //    end the stream before the final write landed.
-    try {
-      const recorder = _state.recorder;
-      if (recorder && recorder.state === 'recording') {
-        const stoppedPromise = new Promise((resolve) => {
-          recorder.onstop = resolve;
-        });
-        recorder.stop();
-        await stoppedPromise;
-        // Yield once so the final ondataavailable invocation has a chance
-        // to enqueue onto the chunk chain (it fires async-after-onstop in
-        // some browsers).
-        await new Promise(r => setTimeout(r, 30));
-        // Drain the chain. If any chunk failed, _state.chunkDropped is set
-        // and we'll surface it as a transcription failure below rather
-        // than silently shipping a corrupted file to whisper.
-        try { await _state.chunkChain; } catch {}
-      }
-    } catch {}
+    // 1. Stop MediaRecorder and flush the tail.
+    await finishRecorder(_state.recorder);
     const chunkDropped = _state.chunkDropped;
     const chunksSent = _state.chunkSent || 0;
     const chunksEnqueued = _state.chunkSeq || 0;
@@ -397,7 +424,7 @@
       // Cancel the recording so we don't leave a tiny file behind.
       try { await window.api.voiceRecord.cancel(recordingId); } catch {}
       showIndicator('Too short', 'Hold longer', 'error');
-      setTimeout(hideIndicator, 1200);
+      hideIndicatorIn(1200);
       _state.mode = 'idle';
       return;
     }
@@ -437,15 +464,7 @@
       //      - main detected an out-of-order seq (orderError)
       //      - the write stream errored mid-recording (writeError)
       //      - chunks-sent ≠ chunks-received (lost in transit)
-      if (sizeBytes < 256) {
-        throw new Error(`recording file is empty (${sizeBytes} bytes for ${(elapsed/1000).toFixed(1)}s)`);
-      }
-      if (orderError) throw new Error(`audio capture out-of-order: ${orderError}`);
-      if (writeError) throw new Error(`audio write error: ${writeError}`);
-      if (chunkDropped) throw new Error('audio capture dropped a chunk — recording corrupted');
-      if (chunksSent !== mainChunksReceived) {
-        throw new Error(`chunk parity mismatch: sent=${chunksSent} received=${mainChunksReceived}`);
-      }
+      checkRecording(closeResult, { elapsed, chunkDropped, chunksSent });
 
       // 5. Submit the recorded file to whisper-server. Main does the
       //    multipart assembly so we don't have to load the file back
@@ -462,27 +481,26 @@
       logVoice('info', 'transcript', { len: trimmed.length, preview: trimmed.slice(0, 120), path: savedWavPath });
       if (!trimmed) {
         showIndicator('No speech detected', 'Try again, or speak louder', 'error');
-        setTimeout(hideIndicator, 2500);
+        hideIndicatorIn(2500);
       } else {
         // Always copy to clipboard before injecting — guarantees the user
         // can manually paste even if injection fails or text gets eaten by
         // a TUI mode (slash-command picker, dialog, etc.).
         const clipOk = await writeClipboard(trimmed);
-        const sid = window.activeSessionId || sessionStorage.getItem('activeSessionId');
-        if (!sid) {
+        if (!target.id) {
           showIndicator(
             'No active session',
             clipOk ? 'Copied to clipboard — paste manually' : 'Open a Claude session first, then try again',
             'error'
           );
-          setTimeout(hideIndicator, 4500);
+          hideIndicatorIn(4500);
           logVoice('warn', 'inject-skipped-no-session', { clipboard: clipOk, len: trimmed.length });
         } else {
-          const result = await injectText(trimmed, _settings.autoSubmit);
+          const result = injectText(target, trimmed, _settings.autoSubmit);
           if (result && result.ok) {
             const preview = trimmed.length > 60 ? trimmed.slice(0, 57) + '…' : trimmed;
             showIndicator('Inserted' + (clipOk ? ' (clipboard backup)' : ''), preview);
-            setTimeout(hideIndicator, 2200);
+            hideIndicatorIn(2200);
           } else {
             showIndicator(
               'Insert failed',
@@ -491,7 +509,7 @@
                 : (result && result.error) || 'sendInput unavailable',
               'error'
             );
-            setTimeout(hideIndicator, 6000);
+            hideIndicatorIn(6000);
             logVoice('error', 'inject-failed', { clipboard: clipOk, error: result && result.error, len: trimmed.length });
           }
         }
@@ -507,7 +525,7 @@
       const detail = (err.message || String(err)) +
         (savedWavPath ? ` — audio saved at ${savedWavPath}` : '');
       showIndicator('Transcription failed', detail, 'error');
-      setTimeout(hideIndicator, 8000);
+      hideIndicatorIn(8000);
     } finally {
       _state.mode = 'idle';
     }
@@ -515,6 +533,12 @@
 
   async function writeClipboard(text) {
     try {
+      // Through main: the page may only write while its window has the focus,
+      // and people switch away while a dictation is transcribed.
+      if (window.api && window.api.writeClipboard) {
+        await window.api.writeClipboard(text);
+        return true;
+      }
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(text);
         return true;
@@ -537,66 +561,6 @@
     } catch {}
   }
 
-  // ── Raw PCM chunks → 16 kHz mono WAV ──────────────────────────────────
-  // Concatenate the Float32 frames the worklet produced, resample from the
-  // capture context's native rate (typically 48 kHz) to whisper's 16 kHz
-  // via OfflineAudioContext, then encode a 16-bit PCM WAV. No codec round
-  // trip, no decodeAudioData — the resampler is the only Web Audio step,
-  // and it operates on data we already hold so there's nothing to lose.
-  async function pcmChunksToWavBytes(chunks, totalSamples, sourceRate, targetRate) {
-    const merged = new Float32Array(totalSamples);
-    let off = 0;
-    for (const c of chunks) {
-      merged.set(c, off);
-      off += c.length;
-    }
-    let final;
-    if (sourceRate === targetRate) {
-      final = merged;
-    } else {
-      // Build an AudioBuffer holding our captured samples, render via
-      // OfflineAudioContext at the target rate. This uses the same
-      // high-quality resampling Chromium uses for normal playback.
-      const inCtx = new OfflineAudioContext(1, merged.length, sourceRate);
-      const inBuf = inCtx.createBuffer(1, merged.length, sourceRate);
-      inBuf.copyToChannel(merged, 0);
-      const outLen = Math.ceil(merged.length * targetRate / sourceRate);
-      const outCtx = new OfflineAudioContext(1, outLen, targetRate);
-      const src = outCtx.createBufferSource();
-      src.buffer = inBuf;
-      src.connect(outCtx.destination);
-      src.start(0);
-      const rendered = await outCtx.startRendering();
-      final = rendered.getChannelData(0);
-    }
-    const pcm16 = float32ToPcm16(final);
-    return encodeWav(pcm16, targetRate);
-  }
-
-  function float32ToPcm16(f32) {
-    const out = new Int16Array(f32.length);
-    for (let i = 0; i < f32.length; i++) {
-      const s = Math.max(-1, Math.min(1, f32[i]));
-      out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-    }
-    return out;
-  }
-
-  function encodeWav(pcm16, sampleRate) {
-    const dataLen = pcm16.length * 2;
-    const buf = new ArrayBuffer(44 + dataLen);
-    const v = new DataView(buf);
-    let p = 0;
-    function w8(s) { for (let i = 0; i < s.length; i++) v.setUint8(p++, s.charCodeAt(i)); }
-    function w32(n) { v.setUint32(p, n, true); p += 4; }
-    function w16(n) { v.setUint16(p, n, true); p += 2; }
-    w8('RIFF'); w32(36 + dataLen); w8('WAVE');
-    w8('fmt '); w32(16); w16(1); w16(1); w32(sampleRate); w32(sampleRate * 2); w16(2); w16(16);
-    w8('data'); w32(dataLen);
-    for (let i = 0; i < pcm16.length; i++) { v.setInt16(p, pcm16[i], true); p += 2; }
-    return new Uint8Array(buf);
-  }
-
   // ── Transcription ──────────────────────────────────────────────────────
   // whisper.cpp's `text` response field joins internal VAD segments with
   // newlines. Those segments are an artefact of how whisper chunks audio
@@ -607,53 +571,6 @@
   // utterance comes through as one continuous string.
   function flattenWhitespace(s) {
     return String(s || '').replace(/\s+/g, ' ').trim();
-  }
-
-  // Inference timeout: whisper-server processes large-v3-turbo at roughly
-  // realtime/4 on CPU and faster on GPU; 5 minutes of audio is the longest
-  // realistic dictation, which decodes well under 2min. Cap at 4min so a
-  // wedged request fails loudly instead of hanging the indicator.
-  const TRANSCRIBE_TIMEOUT_MS = 4 * 60 * 1000;
-
-  async function transcribeOnce(wavBlob) {
-    const endpoint = `http://${_settings.host}:${_settings.port}/inference`;
-    const fd = new FormData();
-    fd.append('file', wavBlob, 'audio.wav');
-    if (_settings.language) fd.append('language', _settings.language);
-    fd.append('response_format', 'json');
-    fd.append('temperature', '0');
-    const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), TRANSCRIBE_TIMEOUT_MS);
-    let res;
-    try {
-      res = await fetch(endpoint, { method: 'POST', body: fd, signal: ctl.signal });
-    } finally {
-      clearTimeout(timer);
-    }
-    if (!res.ok) {
-      const body = await res.text().catch(() => '');
-      const err = new Error(`HTTP ${res.status} — ${body.slice(0, 160)}`);
-      err.status = res.status;
-      throw err;
-    }
-    const data = await res.json();
-    const raw = (typeof data.text === 'string') ? data.text : (data.transcription || data.transcript || '');
-    return flattenWhitespace(raw);
-  }
-
-  async function transcribe(wavBlob) {
-    // One automatic retry on network error or 5xx, with a brief delay so
-    // an in-flight whisper-server restart (whisper-manager backoff) has a
-    // chance to come back up.
-    try {
-      return await transcribeOnce(wavBlob);
-    } catch (err) {
-      const retriable = !err.status || err.status >= 500;
-      if (!retriable) throw err;
-      logVoice('warn', 'transcribe-retry', { reason: err.message || String(err) });
-      await new Promise(r => setTimeout(r, 1500));
-      return await transcribeOnce(wavBlob);
-    }
   }
 
   // ── Inject into the active terminal ────────────────────────────────────
@@ -674,11 +591,23 @@
   function sanitiseForPaste(text) {
     // Keep ordinary printable + common whitespace (\n is already collapsed
     // upstream by flattenWhitespace; tab/CR also dropped here for safety).
-    return String(text).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
+    return String(text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
   }
 
-  async function injectText(text, autoSubmit) {
-    const sid = window.activeSessionId || sessionStorage.getItem('activeSessionId');
+  function currentTarget() {
+    const id = window.activeSessionId || sessionStorage.getItem('activeSessionId');
+    return { id, entry: window._openSessions?.get(id) };
+  }
+
+  function injectText(target, text, autoSubmit) {
+    let sid = target.id;
+    const sessions = window._openSessions;
+    if (sid && sessions) {
+      // A new session gets its final id while it runs: follow the terminal.
+      for (const [id, entry] of sessions) if (entry === target.entry) sid = id;
+      const entry = sessions.get(sid);
+      if (!entry || entry.closed) return { ok: false, error: 'the session is not running' };
+    }
     if (!sid) {
       console.warn('[voice] inject skipped — no active session id in window/sessionStorage');
       return { ok: false, error: 'no active session' };
@@ -704,11 +633,26 @@
   }
 
   // ── State machine entrypoints ──────────────────────────────────────────
+  /** Open the microphone; true while it is recording. */
+  async function begin(mode) {
+    if (_state.mode !== 'idle') return false;
+    _state.mode = mode;
+    _state.stopWanted = false;
+    let ok = false;
+    try { ok = await startRecording(); } catch (err) {
+      logVoice('error', 'record-start-failed', { error: err.message || String(err) });
+      teardownRecording();
+      showIndicator('Record start failed', err.message || String(err), 'error');
+      hideIndicatorIn(3000);
+    }
+    if (!ok) { _state.mode = 'idle'; return false; }
+    // The key was let go before the microphone was open.
+    if (_state.stopWanted) { await stopAndTranscribe(); return false; }
+    return true;
+  }
   async function onPttDown() {
-    if (_state.mode !== 'idle') return;
-    _state.mode = 'recording-ptt';
-    const ok = await startRecording();
-    if (!ok) _state.mode = 'idle';
+    if (_state.mode === 'recording-ptt') _state.stopWanted = false; // pressed again while opening
+    await begin('recording-ptt');
   }
   async function onPttUp() {
     if (_state.mode !== 'recording-ptt') return;
@@ -719,11 +663,7 @@
       await stopAndTranscribe();
       return;
     }
-    if (_state.mode !== 'idle') return;
-    _state.mode = 'recording-toggle';
-    const ok = await startRecording();
-    if (!ok) _state.mode = 'idle';
-    else showIndicator('Listening (toggle)', 'Press toggle hotkey again to stop', 'recording');
+    if (await begin('recording-toggle')) showIndicator('Listening (toggle)', 'Press toggle hotkey again to stop', 'recording');
   }
 
   // ── Settings hookup ────────────────────────────────────────────────────
@@ -771,8 +711,14 @@
         return;
       }
     }, true);
+    const releasePtt = () => {
+      _state.pttKeyHeld = false;
+      if (_state.mode === 'recording-ptt') onPttUp();
+    };
+    // Without the focus the key's release never reaches us, and the microphone
+    // would stay open.
+    window.addEventListener('blur', () => { if (_state.pttKeyHeld) releasePtt(); });
     window.addEventListener('keyup', (ev) => {
-      if (!_settings.enabled) return;
       // Only release on the actual PTT key. The previous logic also released
       // on *any* modifier keyup as a fallback for keyboard layouts where the
       // hotkey-down event arrives without a clean keyup, but it had a much
@@ -792,10 +738,8 @@
           (SHIFT_CODES.includes(hk.key) && SHIFT_CODES.includes(ev.code)) ||
           (META_CODES.includes(hk.key) && META_CODES.includes(ev.code))
         );
-      if (matches(ev, hk) || sameFamily) {
-        _state.pttKeyHeld = false;
-        if (_state.mode === 'recording-ptt') onPttUp();
-      }
+      // The key alone decides: of a combination, its modifiers may go up first.
+      if (ev.code === hk.key || ev.key === hk.key || sameFamily) releasePtt();
     }, true);
 
     // Server state via main process.
@@ -813,13 +757,8 @@
   // record-and-transcribe path.
   async function testTranscribe(durationMs) {
     if (_state.mode !== 'idle') return { ok: false, error: 'busy' };
-    _state.mode = 'recording-toggle';
     const startedAt = Date.now();
-    const ok = await startRecording();
-    if (!ok) {
-      _state.mode = 'idle';
-      return { ok: false, error: 'startRecording failed' };
-    }
+    if (!await begin('testing')) return { ok: false, error: 'startRecording failed' };
     await new Promise(r => setTimeout(r, Math.max(500, durationMs || 3000)));
 
     if (!_state.recorder || !_state.recordingId) {
@@ -829,16 +768,7 @@
     const recordingId = _state.recordingId;
 
     // Mirror stopAndTranscribe's stop sequence — without the inject step.
-    try {
-      const recorder = _state.recorder;
-      if (recorder && recorder.state === 'recording') {
-        const stoppedPromise = new Promise((resolve) => { recorder.onstop = resolve; });
-        recorder.stop();
-        await stoppedPromise;
-        await new Promise(r => setTimeout(r, 30));
-        try { await _state.chunkChain; } catch {}
-      }
-    } catch {}
+    await finishRecorder(_state.recorder);
     teardownRecording();
     _state.recordingId = null;
     _state.recordingPath = null;
@@ -847,6 +777,7 @@
     showIndicator('Transcribing test…', '', 'transcribing');
     try {
       const closeResult = await window.api.voiceRecord.stop(recordingId);
+      checkRecording(closeResult, { elapsed: Date.now() - startedAt, chunkDropped: _state.chunkDropped, chunksSent: _state.chunkSent });
       const transcribeResult = await window.api.voiceRecord.transcribeFile(closeResult.path, {
         host: _settings.host,
         port: _settings.port,
@@ -857,12 +788,12 @@
       }
       const trimmed = flattenWhitespace(transcribeResult.transcript || '');
       showIndicator('Test result', trimmed || '(empty)', trimmed ? null : 'error');
-      setTimeout(hideIndicator, 4000);
+      hideIndicatorIn(4000);
       _state.mode = 'idle';
       return { ok: true, transcript: trimmed, durationMs: Date.now() - startedAt, path: closeResult.path };
     } catch (err) {
       showIndicator('Test failed', err.message || String(err), 'error');
-      setTimeout(hideIndicator, 4000);
+      hideIndicatorIn(4000);
       _state.mode = 'idle';
       return { ok: false, error: err.message || String(err) };
     }

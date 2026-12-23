@@ -65,8 +65,8 @@ function sandbox() {
 
 test('targets, store and handover work in the real app', { timeout: 170_000, skip: skipReason }, async () => {
   const { home, project, agentDir, claudeId, env, model } = sandbox();
-  const app = await startApp(home, env);
-  const { cdp } = app;
+  let app = await startApp(home, env);
+  let { cdp } = app;
   const js = (v) => JSON.stringify(v);
   const shots = path.join(__dirname, 'artifacts');
   try {
@@ -181,6 +181,17 @@ test('targets, store and handover work in the real app', { timeout: 170_000, ski
       const workers = await cdp.eval(`window.api.store.list({ kind: 'team' })`);
       assert.deepEqual(workers.map(w => [w.role, w.harness]).sort(), [['worker', 'claude'], ['worker', 'pi']]);
     }
+    // Open at the time of a crash: back after the next start. The sessions
+    // stopped above and the scheduled one are not.
+    await cdp.eval(`launchNewSession({ projectPath: ${js(project)} }, { profileId: ${js(target.id)}, runtime: 'pi', initialPrompt: 'Reply with exactly BACK' }).then(() => 1)`);
+    const openId = await waitUntil(() => cdp.eval(`activeSessionId && [...activePtyIds].includes(activeSessionId) && sessionMap.get(activeSessionId)?.messageCount >= 2 && activeSessionId`), { label: 'session to reopen', timeoutMs: WAIT });
+    await cdp.eval(`setActiveSession(null)`);
+    await app.stop();
+    app = await startApp(home, env);
+    ({ cdp } = app);
+    const back = await waitUntil(() => cdp.eval(`window.api.getActiveSessions().then(l => l.length && l)`), { label: 'reopened session', timeoutMs: WAIT });
+    assert.deepEqual(back, [openId]);
+    assert.equal(await cdp.eval(`openSessions.has(${js(openId)})`), true);
   } catch (err) {
     let log = '';
     try { log = fs.readFileSync(path.join(home, 'AppData', 'Roaming', 'switchboard', 'logs', 'main.log'), 'utf8').slice(-2500); } catch {}
