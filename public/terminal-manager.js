@@ -97,6 +97,28 @@ function setupTerminalKeyBindings(terminal, container, getSessionId, { onFind } 
   }
 }
 
+// Keep the mouse wheel scrolling the terminal's own scrollback.
+//
+// When the embedded CLI enables mouse reporting (recent Claude Code does this for
+// its interactive TUI), xterm forwards wheel events to the program as mouse events
+// AND preventDefault()s the native viewport scroll — so the user can no longer
+// scroll up through history with the wheel. The scrollbar thumb still drags (it's a
+// plain DOM element), which is why scrolling only "sometimes" works.
+//
+// attachCustomWheelEventHandler runs before both of xterm's wheel listeners.
+// Returning false stops xterm from forwarding the wheel (and from cancelling the
+// event), letting the native scrollback scroll run again.
+//   - Normal screen: always scroll local scrollback, even when the CLI grabs the mouse.
+//   - Alternate screen (fullscreen TUI): no local scrollback exists, so let the program
+//     handle the wheel for its own scrolling — unless Shift is held (force-scroll override).
+function setupMouseWheel(terminal) {
+  terminal.attachCustomWheelEventHandler((ev) => {
+    if (ev.shiftKey) return false;
+    if (terminal.buffer.active.type === 'alternate') return true;
+    return false;
+  });
+}
+
 // Check whether a terminal is scrolled to the bottom using xterm's buffer API.
 function isAtBottom(terminal) {
   const buf = terminal.buffer.active;
@@ -269,6 +291,7 @@ function createTerminalEntry(session) {
     window.api.sendInput(entry.session.sessionId, data);
   });
   setupTerminalKeyBindings(terminal, container, () => entry.session.sessionId, { onFind: openSearchBar });
+  setupMouseWheel(terminal);
   setupDragAndDrop(container, () => entry.session.sessionId);
   terminal.onResize(({ cols, rows }) => {
     window.api.resizeTerminal(entry.session.sessionId, cols, rows);

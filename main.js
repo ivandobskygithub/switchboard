@@ -1462,7 +1462,24 @@ ipcMain.handle('voice-record-start', async () => {
     const recordingId = `rec-${++_voiceRecordingSeq}-${stamp}`;
     const file = path.join(dir, `${recordingId}.webm`);
     const stream = fs.createWriteStream(file, { flags: 'w' });
-    _voiceRecordings.set(recordingId, { stream, path: file, sizeBytes: 0, fs, path: file });
+    const rec = {
+      stream, path: file, sizeBytes: 0,
+      chunksReceived: 0,
+      // Strict monotonic sequencing — renderer stamps each chunk with a 0-
+      // based seq before forwarding. WebM/Opus is order-sensitive; an out-
+      // of-order packet corrupts the container and ffmpeg silently skips
+      // audio when it later --convert's the file. We reject anything that
+      // arrives out of order and surface it loudly so the renderer can
+      // restart the recording rather than ship a corrupted file to whisper.
+      nextSeq: 0,
+      orderError: null,
+      writeError: null,
+    };
+    stream.on('error', (err) => {
+      rec.writeError = err && err.message || String(err);
+      log.warn('[voice] write-stream error:', rec.writeError);
+    });
+    _voiceRecordings.set(recordingId, rec);
     return { ok: true, recordingId, path: file };
   } catch (err) {
     log.warn('[voice] record-start failed:', err && err.message);
@@ -1470,15 +1487,37 @@ ipcMain.handle('voice-record-start', async () => {
   }
 });
 
-ipcMain.on('voice-record-chunk', (_event, recordingId, bytes) => {
+// Chunk delivery is an *invoke* (was: send). The ack lets the renderer
+// serialize ondataavailable callbacks via a single in-flight promise —
+// without that the async Blob→ArrayBuffer step inside the handler races
+// successive invocations, sending Opus packets out of order.
+ipcMain.handle('voice-record-chunk', async (_event, recordingId, seq, bytes) => {
   const rec = _voiceRecordings.get(recordingId);
-  if (!rec || !bytes) return;
+  if (!rec) return { ok: false, error: 'unknown recordingId' };
+  if (rec.writeError) return { ok: false, error: 'write-stream-error: ' + rec.writeError };
+  if (!bytes) return { ok: true, sizeBytes: rec.sizeBytes, chunksReceived: rec.chunksReceived };
+  if (typeof seq === 'number' && seq !== rec.nextSeq) {
+    const msg = `out-of-order chunk: got seq=${seq} expected=${rec.nextSeq}`;
+    rec.orderError = rec.orderError || msg;
+    log.warn('[voice]', msg, 'recordingId=' + recordingId);
+    return { ok: false, error: msg, expectedSeq: rec.nextSeq };
+  }
   try {
     const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    rec.stream.write(buf);
+    // Honour backpressure — if the kernel write buffer is full, wait for
+    // 'drain' before acking so the renderer naturally throttles. Without
+    // this, a slow disk could let writes queue unbounded in memory.
+    const written = rec.stream.write(buf);
+    if (!written) {
+      await new Promise((resolve) => rec.stream.once('drain', resolve));
+    }
     rec.sizeBytes += buf.length;
+    rec.chunksReceived += 1;
+    rec.nextSeq += 1;
+    return { ok: true, sizeBytes: rec.sizeBytes, chunksReceived: rec.chunksReceived };
   } catch (err) {
     log.warn('[voice] record-chunk failed:', err && err.message);
+    return { ok: false, error: err && err.message };
   }
 });
 
@@ -1504,7 +1543,14 @@ ipcMain.handle('voice-record-stop', async (_event, recordingId) => {
           }
         }).catch(() => {});
       } catch {}
-      resolve({ ok: true, path: rec.path, sizeBytes: rec.sizeBytes });
+      resolve({
+        ok: true,
+        path: rec.path,
+        sizeBytes: rec.sizeBytes,
+        chunksReceived: rec.chunksReceived,
+        orderError: rec.orderError,
+        writeError: rec.writeError,
+      });
     });
   });
 });
