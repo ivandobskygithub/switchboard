@@ -674,8 +674,28 @@ ipcMain.on('mcp-diff-response', (_event, sessionId, diffId, action, editedConten
 
 ipcMain.handle('resolve-terminal-files', (_event, references, context) => resolveTerminalFiles(references, context));
 
+/**
+ * Is this a file in a folder Switchboard knows? Folders of sessions and
+ * projects become allowed when first asked for: many were never opened in this
+ * run, and Codex and Pi have no per-project folder to learn them from at start.
+ */
+function checkProjectPath(projectPath, relativePath, mode) {
+  if (typeof projectPath !== 'string' || !projectPath) throw new Error('project path required');
+  if (!assertPathAllowed(projectPath, mode).ok) {
+    const wanted = path.resolve(projectPath);
+    const known = getAllCached().some(r => r.projectPath && path.resolve(r.projectPath) === wanted)
+      || dbModule.listProjects().some(p => p.root && path.resolve(p.root) === wanted)
+      || dbModule.listAllProjectFolders().some(f => path.resolve(f.path) === wanted);
+    if (known) addAllowedRoot(wanted);
+  }
+  const check = assertPathAllowed(path.resolve(projectPath, String(relativePath || '')), mode);
+  if (!check.ok) throw new Error(check.error);
+}
+
 ipcMain.handle('open-file-externally', async (_event, filePath, projectRoot) => {
   try {
+    if (projectRoot) checkProjectPath(projectRoot, filePath, 'read');
+    else { const check = assertPathAllowed(filePath, 'read'); if (!check.ok) throw new Error(check.error); }
     return { ok: true, ...await openFileExternally(filePath, projectRoot, shell) };
   } catch (err) {
     return { ok: false, error: err.message };
@@ -694,6 +714,7 @@ ipcMain.handle('read-file-for-panel', async (_event, filePath) => {
 
 ipcMain.handle('list-project-directory', async (_event, projectPath, relativePath) => {
   try {
+    checkProjectPath(projectPath, relativePath, 'read');
     return { ok: true, entries: listProjectDirectory(projectPath, relativePath) };
   } catch (err) {
     return { ok: false, error: err.message };
@@ -702,6 +723,7 @@ ipcMain.handle('list-project-directory', async (_event, projectPath, relativePat
 
 ipcMain.handle('manage-project-entry', async (_event, projectPath, relativePath, action, newName) => {
   try {
+    checkProjectPath(projectPath, relativePath, 'write');
     const result = await manageProjectEntry(projectPath, relativePath, action, newName, {
       shell,
       confirmTrash: async (filePath, isDirectory) => {
@@ -724,6 +746,7 @@ ipcMain.handle('manage-project-entry', async (_event, projectPath, relativePath,
 
 ipcMain.handle('read-project-file', async (_event, projectPath, relativePath) => {
   try {
+    checkProjectPath(projectPath, relativePath, 'read');
     return { ok: true, ...readProjectFile(projectPath, relativePath) };
   } catch (err) {
     return { ok: false, error: err.message, code: err.code };
@@ -861,7 +884,7 @@ ipcMain.handle('read-plan', (_event, filename) => {
 ipcMain.handle('save-plan', (_event, filePath, content) => {
   try {
     const resolved = path.resolve(filePath);
-    if (!resolved.startsWith(PLANS_DIR)) {
+    if (!resolved.startsWith(PLANS_DIR + path.sep) || !assertPathAllowed(resolved, 'write').ok) {
       return { ok: false, error: 'path outside plans directory' };
     }
     fs.writeFileSync(resolved, content, 'utf8');
@@ -1406,6 +1429,14 @@ async function openTerminalImpl(sessionId, projectPath, isNew, sessionOptions) {
   if (!mainWindow) return { ok: false, error: 'no window' };
 
   const isPlainTerminal = sessionOptions?.type === 'terminal';
+  // Ids and names end up as arguments; one that starts with a dash would be
+  // read as an option however well it is quoted.
+  for (const id of [sessionId, sessionOptions?.forkFrom]) {
+    if (id && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) return { ok: false, error: 'invalid session id' };
+  }
+  if (sessionOptions?.worktreeName && !/^[A-Za-z0-9_][A-Za-z0-9_./-]{0,127}$/.test(sessionOptions.worktreeName)) {
+    return { ok: false, error: 'A worktree name may hold letters, digits, dots, dashes and slashes.' };
+  }
   if (shouldBlockArchivedSession({
     isNew,
     isPlainTerminal,
@@ -2657,6 +2688,8 @@ function startScheduleTicker() {
     // colour styles at runtime via setAttribute('style', …)).
     const { session } = require('electron');
     session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+      // Document previews carry a policy of their own and are shown in a frame.
+      if (details.url.startsWith(`${PREVIEW_SCHEME}:`)) { callback({}); return; }
       callback({
         responseHeaders: {
           ...details.responseHeaders,

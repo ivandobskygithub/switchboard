@@ -319,10 +319,14 @@ function renderProjects(projects, resort) {
   const worktreePattern = /^(.+?)[\\/]\.(?:claude[\\/]worktrees|switchboard[\\/]worktrees|claude-worktrees|worktrees)[\\/]([^\\/]+)[\\/]?$/;
   const worktreeMap = new Map(); // parentPath → [worktreeProject, ...]
   const worktreeSet = new Set();
+  // Paths of one folder can differ in case and slashes between CLIs.
+  const folderKey = p => p.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
+  const listed = new Set(projects.map(p => folderKey(p.projectPath)));
   for (const project of projects) {
     const match = project.projectPath.match(worktreePattern);
-    if (match) {
-      const parentPath = match[1];
+    // Without its parent in the list a worktree stands on its own.
+    if (match && listed.has(folderKey(match[1]))) {
+      const parentPath = folderKey(match[1]);
       if (!worktreeMap.has(parentPath)) worktreeMap.set(parentPath, []);
       worktreeMap.get(parentPath).push(project);
       worktreeSet.add(project.projectPath);
@@ -408,7 +412,7 @@ function renderProjects(projects, resort) {
     group.appendChild(sessionsList);
 
     // Render nested worktree sub-groups
-    const childWorktrees = worktreeMap.get(project.projectPath) || [];
+    const childWorktrees = worktreeMap.get(folderKey(project.projectPath)) || [];
     for (const wt of childWorktrees) {
       const wtResult = processProjectSessions(wt, resort);
       if (!wtResult) continue;

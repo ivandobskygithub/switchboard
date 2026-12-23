@@ -75,12 +75,9 @@ review.
 finishes, blocks, or needs you — so you can truly walk away. Switchboard already
 flashes the taskbar on attention OSC; extend to run-level events.
 
-### 13. Non-Claude workers / tools as roles
-**Impact: medium (flexibility). Effort: medium.** A role that runs a different
-CLI (codex, aider, a custom script) instead of `claude`, for genuine
-cross-model diversity in review. Recipe in
-[EXTENDING.md](EXTENDING.md#recipe-add-a-new-role); needs a per-role command
-builder in the spawn path.
+### 13. Other tools as roles
+**Impact: low–medium. Effort: low.** Roles run on Claude Code, Pi or Codex
+through their launch target. A further CLI needs an adapter in `harnesses/`.
 
 ### 14. Replan / fork a run
 **Impact: low. Effort: medium.** First-class "the plan was wrong — revise it and

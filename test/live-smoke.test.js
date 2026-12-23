@@ -23,7 +23,9 @@ const proto = require('../orch-protocol');
 const wt = require('../worktree-manager');
 const tpl = require('../orch-templates');
 const bootstrap = require('../orch-bootstrap');
-const { shq } = require('../claude-cmd');
+const { quoteArgForShell } = require('../shell-profiles');
+const { childArgs } = require('../launch-command');
+const shq = (s) => quoteArgForShell(resolveShell('auto').path, s);
 const { resolveShell, shellArgs } = require('../shell-profiles');
 const { OrchWatcher } = require('../orch-watcher');
 const { OrchSpawner } = require('../orch-spawner');
@@ -115,7 +117,7 @@ test('LIVE: a real small-model worker and reviewer drive one task through the pr
           (opts.appendSystemPrompt ? ` --append-system-prompt ${shq(opts.appendSystemPrompt)}` : '');
         fs.appendFileSync(logFile, `\n--- spawn ${sessionId} in ${cwd}\n${cmd}\n`);
         try {
-          const child = spawn(shell.path, shellArgs(shell.path, cmd, shell.args || []), {
+          const child = spawn(shell.path, childArgs(shell.path, cmd, shell.args || [])[0], {
             cwd, windowsHide: true, env: { ...process.env, FORCE_COLOR: '0' },
           });
           procs.push(child);

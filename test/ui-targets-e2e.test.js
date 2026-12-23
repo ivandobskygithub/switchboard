@@ -113,6 +113,21 @@ test('targets, store and handover work in the real app', { timeout: 170_000, ski
       const out = { pi: names('pi'), claude: names('claude') }; d.remove(); return out; })()`);
     assert.ok(choices.pi.includes(target.id) && !choices.claude.includes(target.id));
 
+    // A daily task on Pi, fired the way the ticker fires it.
+    const schedule = await cdp.eval(`window.api.createSchedule({ name: 'Daily', every: 'day', atHour: 9, atMinute: 0, cwd: ${js(project)}, cli: 'pi', prompt: 'Reply with exactly DAILY', sessionConfig: { pi: { profileId: ${js(target.id)} } } })`);
+    assert.ok(!schedule?.error, schedule?.error);
+    await cdp.eval(`window.api.listSchedules().then(l => runScheduleNow(l[0])).then(() => 1)`);
+    const daily = await waitUntil(() => cdp.eval(`window.api.store.list({ kind: 'schedule' }).then(l => l[0])`), { label: 'scheduled run' });
+    assert.deepEqual([daily.harness, daily.targetId, !!daily.scheduleId], ['pi', target.id, true]);
+    await cdp.eval(`window.api.stopSession(${js(daily.links[0].nativeId)})`);
+
+    // The sb command the app installed for its agents, through its own runtime.
+    const shim = path.join(home, '.switchboard', 'bin', process.platform === 'win32' ? 'sb.cmd' : 'sb');
+    const { status, stdout, stderr } = require('child_process').spawnSync(`"${shim}" targets --json`, { shell: true, encoding: 'utf8', env: {
+      ...process.env, ...env, USERPROFILE: home, HOME: home, APPDATA: path.join(home, 'AppData', 'Roaming'), XDG_CONFIG_HOME: path.join(home, '.config'), SWITCHBOARD_PROFILES: '', SWITCHBOARD_DATA_DIR: '' } });
+    assert.equal(status, 0, stderr);
+    assert.deepEqual(JSON.parse(stdout).map(t => [t.id, t.local]), [[target.id, true]]);
+
     // Hand the Claude session over to Pi through the UI.
     await cdp.eval(`continueSessionOn({ sessionId: ${js(claudeId)}, projectPath: ${js(project)} }, ${js(target)}); 1`);
     await waitUntil(() => cdp.eval(`!!document.querySelector('.handoff-note')`), { label: 'handover dialog' });
