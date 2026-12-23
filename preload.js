@@ -210,7 +210,7 @@ contextBridge.exposeInMainWorld('api', {
   // submits a recorded file to whisper-server and returns { ok, transcript }.
   voiceRecord: {
     start:   () => ipcRenderer.invoke('voice-record-start'),
-    chunk:   (id, bytes) => ipcRenderer.send('voice-record-chunk', id, bytes),
+    chunk:   (id, seq, bytes) => ipcRenderer.invoke('voice-record-chunk', id, seq, bytes),
     stop:    (id) => ipcRenderer.invoke('voice-record-stop', id),
     cancel:  (id) => ipcRenderer.invoke('voice-record-cancel', id),
     transcribeFile: (path, opts) => ipcRenderer.invoke('voice-transcribe-file', path, opts || {}),
