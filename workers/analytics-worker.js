@@ -45,10 +45,8 @@ function processFile(filePath, sessionId, projectPath, prevWatermark, state) {
   }
 }
 
-// Decode the project folder name → project path. Switchboard already has
-// `derive-project-path.js` for this; require it lazily to keep this worker
-// self-contained at file level.
-const { deriveProjectPath } = require('../derive-project-path');
+const { deriveProjectPath } = require('../harnesses/claude');
+const { resolveWorktreePath } = require('../worktree-paths');
 
 try {
   // Start from previous cache state if doing an incremental scan, else fresh.
@@ -62,7 +60,7 @@ try {
   let processed = 0;
   for (const folder of folders) {
     const folderPath = path.join(PROJECTS_DIR, folder);
-    const projectPath = deriveProjectPath(folderPath, folder);
+    const projectPath = resolveWorktreePath(deriveProjectPath(folderPath));
     if (!projectPath) continue;
 
     let files = [];

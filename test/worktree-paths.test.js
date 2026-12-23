@@ -3,7 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { resolveWorktreePath, deriveProjectPath } = require('../derive-project-path');
+const { resolveWorktreePath } = require('../worktree-paths');
+const { deriveProjectPath } = require('../harnesses/claude');
 
 test('resolveWorktreePath strips known worktree dirs when parent exists', () => {
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-dpp-'));
@@ -30,5 +31,5 @@ test('deriveProjectPath maps a worktree session folder back to the parent projec
     path.join(sessionFolder, 'abc.jsonl'),
     JSON.stringify({ type: 'assistant', cwd: wtCwd }) + '\n'
   );
-  assert.equal(deriveProjectPath(sessionFolder), parent);
+  assert.equal(resolveWorktreePath(deriveProjectPath(sessionFolder)), parent);
 });

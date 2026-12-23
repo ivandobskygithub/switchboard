@@ -10,7 +10,11 @@ electron-builder-config.json
 skins/*
 !skins/switchboard/
 !skins/README.md
+public/pptx-preview-bundle.js
+public/pptx-preview-bundle.js.LEGAL.txt
+public/jsonc-parser-bundle.js
 .DS_Store
+.idea/
 *.pem
 .env
 .cache/

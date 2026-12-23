@@ -18,13 +18,28 @@ const path = require('path');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const SCAN_FILES = fs.readdirSync(PUBLIC_DIR)
-  .filter(f => f.endsWith('.js') && f !== 'codemirror-bundle.js' && f !== 'codemirror-setup.js');
+  .filter(f => f.endsWith('.js') && !f.endsWith('-bundle.js') && f !== 'codemirror-setup.js');
 
 const SAFE_HELPERS = /\b(escapeHtml|safeSetHtml|safeMarkdown|DOMPurify)\b/;
 // Calls of innerHTML / insertAdjacentHTML / outerHTML.
 const RISK_RE = /\.(innerHTML|outerHTML)\s*=|\.insertAdjacentHTML\s*\(/;
 // Has a JS interpolation (`${…}`) or string-concat with an identifier.
 const HAS_INTERP_RE = /\$\{[^}]+\}|\+\s*[A-Za-z_$][\w$]*/;
+
+// An interpolation is safe when it can only produce our own markup: an icon
+// call, a number (.length), a ternary between string literals or icon calls,
+// or one of the render helpers below, which escape what they interpolate.
+const ICON = String.raw`P?ICONS\.\w+\([^()]*\)`;
+const LITERAL = String.raw`'[^']*'`;
+const SAFE_EXPR = new RegExp(`^(?:${ICON}|[\\w.]+\\.length|(?:gitWorkspaceNavHtml|harnessIcon|scheduleChipHtml)\\([^()]*\\)|[^?]+\\?\\s*(?:${ICON}|${LITERAL})\\s*:\\s*(?:${ICON}|${LITERAL}))$`);
+// Set from a fixed list in our own code, never from data.
+const SAFE_NAMES = new Set(['view']);
+
+function onlySafeInterpolations(line) {
+  if (/['"`)]\s*\+\s*[A-Za-z_$]/.test(line.replace(/\$\{[^}]*\}/g, ''))) return false;
+  const exprs = [...line.matchAll(/\$\{([^}]*)\}/g)].map(m => m[1].trim());
+  return exprs.length > 0 && exprs.every(e => SAFE_EXPR.test(e) || SAFE_NAMES.has(e));
+}
 
 function scanFile(file) {
   const src = fs.readFileSync(path.join(PUBLIC_DIR, file), 'utf8');
@@ -34,6 +49,7 @@ function scanFile(file) {
     const line = lines[i];
     if (!RISK_RE.test(line)) continue;
     if (!HAS_INTERP_RE.test(line)) continue; // pure literal — safe
+    if (onlySafeInterpolations(line)) continue;
     if (SAFE_HELPERS.test(line)) continue;   // mitigation present on the same line
     // A few common false-positives we explicitly allow because the
     // interpolated value is a constant from a small literal set.

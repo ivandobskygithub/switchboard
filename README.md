@@ -151,3 +151,11 @@ public/                 Renderer (HTML/CSS/JS)
 scripts/                Build helpers (branding, icons, codesign, build-and-run)
 test/                   node:test suites
 ```
+
+## Further reading
+
+- [`docs/customizing-colors.md`](docs/customizing-colors.md) — changing the app's colors and applying a light theme (in French).
+
+## License
+
+MIT. See [LICENSE](LICENSE).

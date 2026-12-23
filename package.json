@@ -1,33 +1,37 @@
 {
   "name": "switchboard",
-  "version": "0.0.29",
+  "version": "0.0.37",
   "private": true,
   "description": "A desktop app for browsing, searching, and managing CLI coding sessions",
   "author": "Doctly <support@doctly.ai>",
   "main": "main.js",
   "scripts": {
-    "start": "npm run bundle:codemirror && electron .",
-    "test": "node --test",
+    "start": "npm run bundle && electron .",
+    "test": "node --test --test-timeout=120000 \"test/*.test.js\"",
     "electron": "electron .",
     "bundle:codemirror": "esbuild public/codemirror-setup.js --bundle --outfile=public/codemirror-bundle.js --format=iife --platform=browser --minify",
     "seed-agent-teams-demo": "node scripts/seed-agent-teams-demo.js",
     "generate-icons": "node scripts/generate-icons.js && node scripts/generate-dmg-background.js",
     "apply-branding": "node scripts/apply-branding.js",
-    "build": "npm run bundle:codemirror && npm run apply-branding && electron-builder --config electron-builder-config.json",
-    "build:mac": "npm run bundle:codemirror && npm run apply-branding && electron-builder --mac --config electron-builder-config.json && node scripts/postinstall.js && node scripts/codesign-app.js 2>/dev/null; true",
-    "build:mac:arm64": "npm run apply-branding && electron-builder --mac --arm64 --config electron-builder-config.json 2>/dev/null; true",
-    "build:win": "npm run bundle:codemirror && npm run apply-branding && electron-builder --win --config electron-builder-config.json",
-    "build:win:portable": "npm run bundle:codemirror && npm run apply-branding && electron-builder --win --dir --config electron-builder-config.json",
-    "build:linux": "npm run bundle:codemirror && npm run apply-branding && electron-builder --linux --config electron-builder-config.json",
+    "build": "npm run bundle && npm run apply-branding && electron-builder --config electron-builder-config.json",
+    "build:mac": "npm run bundle && npm run apply-branding && electron-builder --mac --config electron-builder-config.json && node scripts/postinstall.js && node scripts/codesign-app.js 2>/dev/null; true",
+    "build:mac:arm64": "npm run bundle && npm run apply-branding && electron-builder --mac --arm64 --config electron-builder-config.json 2>/dev/null; true",
+    "build:win": "npm run bundle && npm run apply-branding && electron-builder --win --config electron-builder-config.json",
+    "build:win:portable": "npm run bundle && npm run apply-branding && electron-builder --win --dir --config electron-builder-config.json",
+    "build:linux": "npm run bundle && npm run apply-branding && electron-builder --linux --config electron-builder-config.json",
     "build-and-run": "node scripts/build-and-run.js",
-    "build-and-run:win": "npm run bundle:codemirror && npm run apply-branding && electron-builder --win --dir --config electron-builder-config.json && ./dist/win-unpacked/Switchboard.exe",
-    "build-and-run:mac": "npm run bundle:codemirror && npm run apply-branding && electron-builder --mac --config electron-builder-config.json && open dist/mac*/Switchboard.app",
-    "build-and-run:linux": "npm run bundle:codemirror && npm run apply-branding && electron-builder --linux --config electron-builder-config.json && dist/Switchboard-*.AppImage",
-    "release": "npm run bundle:codemirror && npm run apply-branding && electron-builder --publish always --config electron-builder-config.json",
+    "build-and-run:win": "npm run bundle && npm run apply-branding && electron-builder --win --dir --config electron-builder-config.json && ./dist/win-unpacked/Switchboard.exe",
+    "build-and-run:mac": "npm run bundle && npm run apply-branding && electron-builder --mac --config electron-builder-config.json && open dist/mac*/Switchboard.app",
+    "build-and-run:linux": "npm run bundle && npm run apply-branding && electron-builder --linux --config electron-builder-config.json && dist/Switchboard-*.AppImage",
+    "release": "npm run bundle && npm run apply-branding && electron-builder --publish always --config electron-builder-config.json",
     "preinstall": "node scripts/preinstall-guard.js",
-    "postinstall": "node scripts/postinstall.js"
+    "postinstall": "node scripts/postinstall.js",
+    "bundle": "npm run bundle:codemirror && npm run bundle:pptx && npm run bundle:jsonc",
+    "bundle:pptx": "esbuild public/pptx-preview.js --bundle --outfile=public/pptx-preview-bundle.js --format=iife --platform=browser --minify",
+    "bundle:jsonc": "esbuild node_modules/jsonc-parser/lib/esm/main.js --bundle --outfile=public/jsonc-parser-bundle.js --format=iife --global-name=JsoncParser --platform=browser --minify"
   },
   "dependencies": {
+    "@aiden0z/pptx-renderer": "1.2.4",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/addon-search": "0.16.0",
     "@xterm/addon-unicode-graphemes": "0.4.0",
@@ -36,12 +40,13 @@
     "@xterm/xterm": "6.0.0",
     "better-sqlite3": "12.8.0",
     "dompurify": "3.4.1",
+    "dotenv": "17.4.2",
     "electron-log": "5.4.3",
-    "electron-updater": "6.3.9",
+    "jsonc-parser": "3.3.1",
     "marked": "17.0.4",
     "morphdom": "2.7.8",
     "node-pty": "1.1.0",
-    "ws": "8.19.0"
+    "ws": "8.21.1"
   },
   "devDependencies": {
     "@codemirror/commands": "6.10.2",
@@ -65,6 +70,7 @@
     "productName": "Switchboard",
     "files": [
       "*.js",
+      "harnesses/**/*",
       "workers/**/*",
       "public/**/*",
       "node_modules/**/*"
@@ -93,6 +99,7 @@
           ]
         }
       ],
+      "artifactName": "${productName}-${version}-${arch}.${ext}",
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.plist",
       "hardenedRuntime": true,
@@ -113,9 +120,24 @@
     "linux": {
       "target": [
         "AppImage",
-        "deb"
+        "deb",
+        "pacman"
       ],
+      "icon": "build/icons",
       "category": "Development"
+    },
+    "pacman": {
+      "packageName": "switchboard-doctly",
+      "artifactName": "switchboard-doctly-${version}.${ext}",
+      "depends": [
+        "gtk3",
+        "nss",
+        "libnotify",
+        "libxtst",
+        "libxss",
+        "xdg-utils",
+        "libsecret"
+      ]
     },
     "dmg": {
       "background": "build/dmg-background.png",

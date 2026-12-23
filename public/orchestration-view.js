@@ -592,7 +592,7 @@ function buildOrchPlan() {
   if (orchDetail.plan) {
     // plan.md is agent-written markdown → sanitize before rendering.
     if (window.marked && window.DOMPurify) {
-      safeSetHtml(planEl, window.marked.parse(orchDetail.plan));
+      planEl.innerHTML = safeMarkdown(orchDetail.plan);
     } else {
       const pre = document.createElement('pre');
       pre.textContent = orchDetail.plan;
