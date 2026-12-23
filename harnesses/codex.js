@@ -652,13 +652,72 @@ function buildLaunchArgs({ sessionId, isNew, options }) {
   // A first prompt, as codex's positional argument. Fresh sessions only; a
   // resume or fork already has a conversation.
   if (isNew && !options?.forkFrom && options?.initialPrompt) {
-    args.push(String(options.initialPrompt));
+    // Codex has no flag for extra instructions, so they lead the first prompt.
+    const system = options.appendSystemPromptFile ? `First read ${options.appendSystemPromptFile}: it describes your role. Then: `
+      : options.appendSystemPrompt ? `${options.appendSystemPrompt}\n\n` : '';
+    args.push(system + String(options.initialPrompt));
   }
 
   return args;
 }
 
+/** One unattended run: the prompt arrives on stdin ("-"), events on stdout. */
+function buildHeadlessArgs({ sessionId, isNew, options = {} }) {
+  const args = ['exec', '--json', '--skip-git-repo-check'];
+  if (options.dangerouslySkipPermissions) args.push('--dangerously-bypass-approvals-and-sandbox');
+  else if (SANDBOX_MODES.has(options.codexSandbox)) args.push('--sandbox', options.codexSandbox);
+  if (options.codexModel) args.push('--model', String(options.codexModel));
+  if (REASONING_EFFORTS.has(options.codexEffort)) args.push('-c', `model_reasoning_effort="${options.codexEffort}"`);
+  if (!isNew) args.push('resume', String(sessionId));
+  args.push('-');
+  return args;
+}
+
+/** Fold one `codex exec --json` event into the result. */
+function readHeadlessEvent(event, result) {
+  if (event.type === 'thread.started' && event.thread_id) result.nativeId = event.thread_id;
+  if (event.type === 'item.started' && event.item?.type) result.onActivity?.(event.item.type);
+  if (event.type === 'item.completed' && event.item?.type === 'agent_message' && event.item.text) result.text = event.item.text;
+  if (event.type === 'turn.completed') {
+    const u = event.usage || {};
+    result.usage.inputTokens += (u.input_tokens || 0) - (u.cached_input_tokens || 0);
+    result.usage.outputTokens += u.output_tokens || 0;
+    result.usage.cacheTokens += u.cached_input_tokens || 0;
+    result.error = null;
+    result.complete = true;
+  }
+  if (event.type === 'turn.failed') { result.error = event.error?.message || 'the turn failed'; result.complete = true; }
+  if (event.type === 'error' && !result.complete) result.error = event.message || 'codex reported an error';
+}
+
+/** Find a rollout by session id: the file name ends in it. Newest date first. */
+function findTranscript(sessionId) {
+  const suffix = `-${sessionId}.jsonl`;
+  for (const folder of listFolders().sort().reverse()) {
+    const hit = listTranscripts(folderPath(folder.slice(folderPrefix.length))).find(f => f.endsWith(suffix));
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/** token_count events carry running totals, so the last one is the answer. */
+function readUsage(filePath) {
+  let last = null;
+  const onLine = (line) => {
+    if (!line.includes('"token_count"')) return;
+    try { last = JSON.parse(line).payload?.info?.total_token_usage || last; } catch {}
+  };
+  const { tail } = scanLines(filePath, 0, onLine);
+  if (tail) onLine(tail);
+  return {
+    inputTokens: Math.max(0, (last?.input_tokens || 0) - (last?.cached_input_tokens || 0)),
+    outputTokens: last?.output_tokens || 0, cacheTokens: last?.cached_input_tokens || 0,
+    costUSD: 0, hasCost: false, found: !!last,
+  };
+}
+
 module.exports = {
+  buildHeadlessArgs, readHeadlessEvent, findTranscript, readUsage,
   id, label, binary, folderPrefix, groupsByProject,
   titleIndexPath, readSessionTitles,
   parseTitleState, classifyNotification,

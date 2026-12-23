@@ -174,11 +174,21 @@ function quoteArgForShell(shellPath, value) {
     return "'" + s.replace(/'/g, "'\\''") + "'";
   }
   if (isPowerShell) {
-    // PowerShell: single-quoted string, escape ' as ''
-    return "'" + s.replace(/'/g, "''") + "'";
+    // PowerShell: single-quoted string, escape ' as ''. Windows PowerShell 5.1
+    // then rebuilds a command line without escaping what is inside, so quotes
+    // (and the backslashes before them) are escaped here for the C runtime.
+    let value = s;
+    if (base.includes('powershell')) {
+      value = value.replace(/(\\*)"/g, '$1$1\\"');
+      if (/\s/.test(value)) value = value.replace(/(\\+)$/, '$1$1');
+    }
+    return "'" + value.replace(/'/g, "''") + "'";
   }
-  // cmd.exe: double-quote, escape " as \" and ^-escape shell metachars
-  const escaped = s.replace(/"/g, '\\"').replace(/([&|<>^%])/g, '^$1');
+  // cmd.exe: inside double quotes & | < > ^ are literal, and a caret would
+  // reach the program. "" is a literal quote to the C runtime and leaves
+  // cmd's own quote state balanced. %VAR% expands even inside quotes, so the
+  // percent sign steps outside them, where ^ escapes it.
+  const escaped = s.replace(/(\\*)"/g, '$1$1""').replace(/(\\+)$/, '$1$1').replace(/%/g, '"^%"');
   return '"' + escaped + '"';
 }
 

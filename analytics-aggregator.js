@@ -23,12 +23,16 @@
 // "backendId" is either a profile id (from the session→profile map) or
 // the literal string 'default' for unmapped sessions.
 
+// Bumped when totals from an older version are wrong and must be recounted.
+// 2: responses are counted once, not once per content block.
+const CACHE_VERSION = 2;
+
 const SESSION_IDS_CAP = 10000;  // per-backend cap on the membership set
 const DAY_RETENTION_DAYS = 365; // keep up to a year of daily buckets
 
 function emptyState() {
   return {
-    version: 1,
+    version: CACHE_VERSION,
     byBackend: {},
     byDay: {},
     totals: {
@@ -103,6 +107,11 @@ function processLine(line, sessionId, projectPath, backendResolver, state) {
   // streaming events that landed as separate assistant entries.
   if (inputT === 0 && outputT === 0 && cacheReadT === 0 && cacheCreateT === 0) return;
 
+  // Claude Code writes one line per content block and repeats the response's
+  // whole usage on each. Those lines are adjacent, so remembering the last
+  // response of the session is enough to count it once, across chunks too.
+  const known = state.recentSessions[sessionId];
+  const repeated = !!msg.id && known?.lastMessageId === msg.id;
   const model = msg.model || 'unknown';
   const ts = entry.timestamp || null;
   const day = dayKey(ts);
@@ -118,6 +127,18 @@ function processLine(line, sessionId, projectPath, backendResolver, state) {
         if (block.name === 'Task') subagents++;
       }
     }
+  }
+
+  if (repeated) {
+    const kb = state.byBackend[backendId];
+    if (kb) {
+      kb.subagentInvocations += subagents;
+      if (hasToolUse && !known.lastMessageUsedTool) kb.toolUseTurns++;
+    }
+    state.totals.subagentInvocations += subagents;
+    if (hasToolUse && !known.lastMessageUsedTool) state.totals.toolUseTurns++;
+    known.lastMessageUsedTool = known.lastMessageUsedTool || hasToolUse;
+    return;
   }
 
   // Per-backend bucket.
@@ -193,6 +214,8 @@ function processLine(line, sessionId, projectPath, backendResolver, state) {
   rs.firstTimestamp = minIso(rs.firstTimestamp, ts);
   // dominantModel = the most-recent model that produced a turn for this session
   rs.dominantModel = model;
+  rs.lastMessageId = msg.id || null;
+  rs.lastMessageUsedTool = hasToolUse;
 }
 
 // Process a chunk of newline-delimited JSON for a session, returning the
@@ -244,6 +267,7 @@ function deriveBackendMetrics(b) {
 }
 
 module.exports = {
+  CACHE_VERSION,
   emptyState,
   processLine,
   processChunk,

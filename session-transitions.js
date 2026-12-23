@@ -186,7 +186,7 @@ function detectSessionTransitions(folder) {
         // Re-key MCP server to match new session ID
         rekeyMcpServer(sessionId, newId);
         // Re-key any profile-icon mapping recorded against the temp id.
-        try { require('./session-profiles').rekeySession(sessionId, newId); } catch {}
+        try { require('./app-store').attempt(s => s.rekeyNative(sessionId, newId)); } catch {}
         if (copySessionAssignment) {
           // The launch id carries the filing when the session was started from
           // a project; otherwise a fork inherits the filing of its source.

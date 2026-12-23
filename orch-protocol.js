@@ -33,6 +33,9 @@ const WORKTREES_DIRNAME = 'worktrees';
 
 const RUN_ID_RE = /^[a-z0-9][a-z0-9-]{1,63}$/;
 const TASK_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+// Claude's modes; an unattended worker in acceptEdits stops at its first shell
+// command, so a run can grant its roles more.
+const PERMISSION_MODES = new Set(['default', 'acceptEdits', 'auto', 'dontAsk', 'bypassPermissions']);
 const ROLE_RE = /^[a-z][a-z0-9-]{0,31}$/;
 
 const RUN_STATUSES = new Set(['draft', 'planning', 'active', 'paused', 'done', 'abandoned']);
@@ -585,6 +588,7 @@ function createRun(projectPath, { title, goal, roles, policy, integrationBranch,
         ? Math.min(cfg.maxConcurrent, 16)
         : (DEFAULT_ROLE_LIMITS[role] || 1),
     };
+    if (PERMISSION_MODES.has(cfg.permissionMode)) run.roles[role].permissionMode = cfg.permissionMode;
   }
   // Optional complexity→model tiers. Only keep recognised tier names and
   // clean fields; an empty/absent map means "every task uses the role default".

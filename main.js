@@ -11,7 +11,12 @@ const { assertPathAllowed, addAllowedRoot } = require('./path-guard');
 const { isSafeExternalUrl } = require('./url-guard');
 const branding = require('./branding');
 const profilesModule = require('./profiles');
-const sessionProfiles = require('./session-profiles');
+const appStore = require('./app-store');
+const agentAssets = require('./agent-assets');
+const { resolveLaunch, applyTarget, isLocal: isLocalTarget } = require('./launch-targets');
+const { buildCommand, ptyArgs, spoolPrompts, cleanSpool } = require('./launch-command');
+const { createHandoff } = require('./handoff');
+const { inDataDir } = require('./data-dir');
 const analyticsModule = require('./analytics');
 const whisperManager = require('./whisper-manager');
 const { computeWindowBounds } = require('./window-bounds');
@@ -1189,6 +1194,11 @@ const SETTING_DEFAULTS = {
   codexApproval: '',
   codexModel: '',
   codexEffort: '',
+  // Pi has no permission modes; a project's own .pi resources need trust.
+  piModel: '',
+  piThinking: '',
+  piTools: '',
+  piTrust: '',
 };
 
 // --- Harness enablement ---
@@ -1212,6 +1222,44 @@ ipcMain.handle('get-harnesses', () => {
   return allHarnesses()
     .filter(h => h.buildLaunchArgs)
     .map(h => ({ id: h.id, label: h.label, enabled: !disabled.has(h.id) }));
+});
+
+// --- IPC: session store --- (what ran where, across every CLI)
+ipcMain.handle('session-profiles:get-all', () => appStore.attempt(s => s.targetsByNative(), {}));
+ipcMain.handle('store:list', (_event, filter) => appStore.attempt(s => s.list(filter || {}), []));
+ipcMain.handle('store:get', (_event, nativeId) => appStore.attempt(s => {
+  const session = s.byNative(String(nativeId)) || s.get(String(nativeId));
+  return session && { ...session, children: s.children(session.id) };
+}));
+
+// Write the brief another CLI or model continues from. The renderer then opens
+// a new session with the returned options.
+ipcMain.handle('session-handoff', (_event, sessionId, { profileId, note } = {}) => {
+  const row = getCachedSession(sessionId);
+  if (!row) return { ok: false, error: 'This session has no transcript to hand over yet.' };
+  const target = profilesModule.getProfileById(profileId);
+  if (!target) return { ok: false, error: 'Unknown launch target.' };
+  const source = getHarness(row.runtime || DEFAULT_HARNESS);
+  try {
+    const transcript = row.sessionFile || source.findTranscript(sessionId, [row.projectPath]);
+    if (!transcript || !fs.existsSync(transcript)) return { ok: false, error: 'The transcript of this session is gone.' };
+    const { prompt } = createHandoff({
+      harness: source, transcript, sessionId, cwd: row.projectPath, note: typeof note === 'string' ? note : '',
+    });
+    return { ok: true, projectPath: row.projectPath, options: {
+      profileId: target.id, runtime: target.harness || DEFAULT_HARNESS, initialPrompt: prompt,
+      continues: sessionId, continuesHarness: source.id,
+    } };
+  } catch (err) {
+    log.error('[handoff]', err);
+    return { ok: false, error: err.message };
+  }
+});
+
+// Models Pi already knows from models.json, to offer as ready-made targets.
+ipcMain.handle('get-pi-models', () => {
+  const models = getHarness('pi').readCustomModels();
+  return models.map(m => ({ ...m, local: isLocalTarget({ harness: 'pi', model: m.model }, models) }));
 });
 
 // Codex's model catalog, for model suggestions and the per-model reasoning
@@ -1446,17 +1494,35 @@ async function openTerminalImpl(sessionId, projectPath, isNew, sessionOptions) {
     }
   }
 
-  // Which CLI drives this session. The cached row is authoritative for anything
-  // that already exists on disk; the caller only gets to say for a brand-new
-  // session, which has no row yet.
-  const runtimeId = isPlainTerminal
-    ? null
-    : (cachedSession?.runtime || sessionOptions?.runtime || DEFAULT_HARNESS);
+  // Which CLI and launch target drive this session. The cached row is
+  // authoritative for the CLI of anything that already exists on disk. A
+  // resume without a target of its own goes back to the one it last ran on:
+  // the transcript is full of that model's work.
+  let runtimeId = null;
+  let target = null;
+  if (!isPlainTerminal) {
+    const { profiles, defaultProfileId } = profilesModule.loadProfiles();
+    const recorded = startFresh && !sessionOptions?.forkFrom ? null
+      : cachedSession?.runtime || (sessionOptions?.forkFrom && getCachedSession(sessionOptions.forkFrom)?.runtime) || null;
+    let profileId = sessionOptions?.profileId;
+    if (!profileId) {
+      const last = appStore.attempt(s => s.targetsByNative()[sessionOptions?.forkFrom || sessionId]);
+      if (last && profiles.some(p => p.id === last && (!recorded || (p.harness || DEFAULT_HARNESS) === recorded))) profileId = last;
+    }
+    const launch = resolveLaunch({ profileId, runtime: sessionOptions?.runtime, recorded, profiles, defaultProfileId });
+    if (!launch.ok) return launch;
+    runtimeId = launch.runtime;
+    target = launch.profile;
+    sessionOptions = applyTarget(sessionOptions, target, { picked: launch.picked });
+  }
   const harness = runtimeId ? getHarness(runtimeId) : null;
   const isClaudeSession = runtimeId === DEFAULT_HARNESS;
 
   if (harness && !harness.buildLaunchArgs) {
     return { ok: false, error: `${harness.label} sessions cannot be launched yet` };
+  }
+  if (harness && !harnessEnabled(harness.id)) {
+    return { ok: false, error: `${harness.label} is switched off in Settings.` };
   }
 
   // Resolve shell profile from effective settings
@@ -1540,43 +1606,30 @@ async function openTerminalImpl(sessionId, projectPath, isNew, sessionOptions) {
       // Argv is built by the harness and quoted here, so a value can never be
       // spliced into the command line as shell syntax.
       const cliArgs = harness.buildLaunchArgs({
-        sessionId, isNew: startFresh, options: sessionOptions,
+        sessionId, isNew: startFresh,
+        options: spoolPrompts(sessionOptions, { shell, dir: inDataDir('prompts') }),
       });
-
-      let claudeCmd = harness.binary;
-      if (cliArgs.length) claudeCmd += ' ' + quoteArgvForShell(shell, cliArgs);
-
-      // customArgs is raw shell too, like preLaunchCmd below: the user's shell
-      // does the quoting, e.g. --settings '{"outputStyle": "Learning"}'
-      if (sessionOptions?.customArgs) {
-        const custom = String(sessionOptions.customArgs);
-        if (/[\r\n]/.test(custom)) {
-          return { ok: false, error: 'customArgs must not contain newlines' };
-        }
-        claudeCmd += ' ' + custom;
-      }
-
-      // preLaunchCmd is raw shell by design (e.g. "aws-vault exec profile --") — block newlines only
-      if (sessionOptions?.preLaunchCmd) {
-        const pre = String(sessionOptions.preLaunchCmd);
-        if (/[\r\n]/.test(pre)) {
-          return { ok: false, error: 'preLaunchCmd must not contain newlines' };
-        }
-        claudeCmd = pre + ' ' + claudeCmd;
-      }
-
       // Start MCP server for this session so Claude CLI sends diffs/file opens to Switchboard
       // (skip if user disabled IDE emulation in global settings)
       if (isClaudeSession && sessionOptions?.mcpEmulation !== false) {
         try {
           mcpServer = await startMcpServer(sessionId, [projectPath], mainWindow, log);
-          claudeCmd += ' --ide';
+          cliArgs.push('--ide');
         } catch (err) {
           log.error(`[mcp] Failed to start MCP server for ${sessionId}: ${err.message}`);
         }
       }
 
-      const ptyEnv = {
+      const built = buildCommand({
+        shell, binary: harness.binary, argv: cliArgs,
+        customArgs: isClaudeSession ? sessionOptions?.customArgs : '', preLaunchCmd: sessionOptions?.preLaunchCmd,
+      });
+      if (!built.ok) {
+        if (mcpServer) shutdownMcpServer(sessionId);
+        return built;
+      }
+
+      let ptyEnv = {
         ...cleanPtyEnv,
         TERM: 'xterm-256color', COLORTERM: 'truecolor',
         TERM_PROGRAM: 'iTerm.app', TERM_PROGRAM_VERSION: '3.6.6', FORCE_COLOR: '3', ITERM_SESSION_ID: '1',
@@ -1589,27 +1642,17 @@ async function openTerminalImpl(sessionId, projectPath, isNew, sessionOptions) {
         ptyEnv.CLAUDE_CODE_SSE_PORT = String(mcpServer.port);
       }
 
-      // Apply Claude profile env (per-session profileId → fall back to global default).
-      // Profile values override base env. Refs like "$DEEPSEEK_API_KEY" resolve against
+      // Apply the launch target's env. Its values override the base env. Refs like "$DEEPSEEK_API_KEY" resolve against
       // the host process env; unresolved refs are dropped (not passed through literally).
-      // Also record the chosen profile id (or the resolved-default's id) so the sidebar
-      // can render the right icon badge — including across app restarts.
-      try {
-        const profile = profilesModule.pickProfileForSession(sessionOptions?.profileId);
-        if (profile) {
-          const resolved = profilesModule.resolveEnv(profile.env);
-          Object.assign(ptyEnv, resolved);
-          const dropped = Object.keys(profile.env).filter(k => !(k in resolved));
-          log.info(`[profiles] Applied "${profile.name}" (${profile.id}): ${Object.keys(resolved).length} var(s)${dropped.length ? `, ${dropped.length} unresolved ref(s) dropped: ${dropped.join(',')}` : ''}`);
-          sessionProfiles.recordSessionProfile(sessionId, profile.id);
-        } else if (sessionOptions?.profileId === 'none') {
-          // Explicit pass-through clears any previously-recorded mapping so
-          // the badge disappears on the next sidebar render.
-          sessionProfiles.recordSessionProfile(sessionId, null);
-        }
-      } catch (err) {
-        log.error(`[profiles] Failed to apply profile: ${err.message}`);
+      if (target) {
+        const resolved = profilesModule.resolveEnv(target.env);
+        Object.assign(ptyEnv, resolved);
+        const dropped = Object.keys(target.env).filter(k => !(k in resolved));
+        log.info(`[profiles] Applied "${target.name}" (${target.id}): ${Object.keys(resolved).length} var(s)${dropped.length ? `, ${dropped.length} unresolved ref(s) dropped: ${dropped.join(',')}` : ''}`);
       }
+      // `sb` started by an agent in here files its work under this session.
+      ptyEnv.SWITCHBOARD_SESSION_ID = sessionId;
+      ptyEnv = agentAssets.withBin(ptyEnv);
 
       // Agent Teams: experimental multi-agent coordination (sub-agents that
       // communicate directly with each other). Standard sub-agents (Task tool)
@@ -1618,7 +1661,7 @@ async function openTerminalImpl(sessionId, projectPath, isNew, sessionOptions) {
         ptyEnv.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS = '1';
       }
 
-      ptyProcess = pty.spawn(shell, shellArgs(shell, claudeCmd, shellExtraArgs), {
+      ptyProcess = pty.spawn(shell, ptyArgs(shell, built.command, shellExtraArgs), {
         name: 'xterm-256color',
         cols: 120,
         rows: 30,
@@ -1667,6 +1710,17 @@ async function openTerminalImpl(sessionId, projectPath, isNew, sessionOptions) {
     mcpServer, _openedAt: Date.now(),
   };
   activeSessions.set(sessionId, session);
+  if (!isPlainTerminal) {
+    const orch = sessionOptions?.orchestration || null;
+    appStore.attempt(s => s.recordLaunch(sessionId, {
+      harness: runtimeId, targetId: target?.id || null, model: target?.model || null,
+      title: sessionOptions?.sessionName || null, projectPath, cwd: projectPath,
+      kind: orch ? 'team' : sessionOptions?.scheduleId ? 'schedule' : 'interactive',
+      role: orch?.role, runId: orch?.runId, taskId: orch?.taskId, scheduleId: sessionOptions?.scheduleId,
+      parentId: sessionOptions?.forkFrom ? s.byNative(sessionOptions.forkFrom)?.id : undefined,
+      continuesHarness: sessionOptions?.continuesHarness, pid: process.pid,
+    }, { continues: sessionOptions?.continues }));
+  }
   if (session.activity) startTerminalActivitySweep();
 
   // A session launched from a project is filed there. Recorded under whatever
@@ -1853,6 +1907,17 @@ async function openTerminalImpl(sessionId, projectPath, isNew, sessionOptions) {
     // A signal kill reports exitCode 0, so pass the signal and the
     // stop-session flag along rather than making it guess from the code.
     const stopRequested = !!session.stopRequested;
+    if (!isPlainTerminal) {
+      appStore.attempt(s => {
+        const record = s.recordExit(realId, { exitCode, stopped: stopRequested || appIsQuitting || !!signal });
+        const file = record && !appIsQuitting && harness.findTranscript(realId, [projectPath]);
+        // Reading a huge transcript would freeze the window for a second.
+        if (file && fs.statSync(file).size < 32 * 1024 * 1024) {
+          const { inputTokens, outputTokens, cacheTokens, found } = harness.readUsage(file);
+          if (found) s.update(record.id, { inputTokens, outputTokens, cacheTokens });
+        }
+      });
+    }
     if (!appIsQuitting && mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('process-exited', realId, exitCode, signal, stopRequested);
       // If a fork/plan-accept transition re-keyed this session under realId
@@ -2330,6 +2395,7 @@ function resolvePendingLaunches(candidatePaths) {
       log.info(`[launch-detect] ${tempId} → ${realId} (originator=${signals.originator || 'none'})`);
       session.realSessionId = realId;
       session.pendingLaunch = null;
+      appStore.attempt(s => s.rekeyNative(tempId, realId));
       activeSessions.delete(tempId);
       activeSessions.set(realId, session);
       if (session.projectId) {
@@ -2574,7 +2640,7 @@ function startScheduleTicker() {
             "default-src 'self'; " +
             "script-src 'self'; " +
             "style-src 'self' 'unsafe-inline'; " +
-            "img-src 'self' data: blob:; " +
+            "img-src 'self' data: blob: switchboard-preview:; " +
             "font-src 'self' data:; " +
             // 127.0.0.1 + localhost on any port for local services
             // (whisper.cpp transcription server, future local proxies, etc.).
@@ -2601,6 +2667,9 @@ function startScheduleTicker() {
       }
     } catch {}
 
+    appStore.init({ logger: log, userData: app.getPath('userData') });
+    cleanSpool(inDataDir('prompts'));
+    try { agentAssets.installShims(); agentAssets.installPrompts(); } catch (err) { log.error('[assets]', err.message); }
     buildMenu();
     initializeHiddenProjectTimestamps();
     createWindow();
@@ -2627,18 +2696,20 @@ function startScheduleTicker() {
     // the orchestrator go through openTerminalImpl, so they behave exactly
     // like user-opened terminals (profiles, buffering, busy detection).
     const orchIpc = require('./orch-ipc');
+    // Codex replaces the id it was launched under, which the run still uses.
+    const liveSession = (id) => activeSessions.get(id) || activeSessions.get(appStore.attempt(s => s.currentNative(id), id));
     orchModule = orchIpc.init(log, {
       openTerminal: openTerminalImpl,
       sendInput: (sessionId, text) => {
-        const session = activeSessions.get(sessionId);
+        const session = liveSession(sessionId);
         if (!session || session.exited) return false;
         try { session.pty.write(text); return true; } catch { return false; }
       },
       isSessionActive: (sessionId) => {
-        const session = activeSessions.get(sessionId);
+        const session = liveSession(sessionId);
         return !!session && !session.exited;
       },
-      isSessionBusy: (sessionId) => !!activeSessions.get(sessionId)?._cliBusy,
+      isSessionBusy: (sessionId) => !!liveSession(sessionId)?._cliBusy,
       getMainWindow: () => mainWindow,
       // Phase-gate runner: execute a project's validation command in the
       // integration worktree via the user's shell, capped at 10 minutes.
@@ -2651,8 +2722,9 @@ function startScheduleTicker() {
             resolve({ ok: false, code: -1, stdout: '', stderr: 'no shell available to run the gate' });
             return;
           }
-          const child = cpSpawn(profile.path, shellArgs(profile.path, cmd, profile.args || []), {
-            cwd, env: { ...cleanPtyEnv, FORCE_COLOR: '0' }, windowsHide: true, timeout: 600_000,
+          const [args, spawnOptions] = require('./launch-command').childArgs(profile.path, cmd, profile.args || []);
+          const child = cpSpawn(profile.path, args, {
+            cwd, env: { ...cleanPtyEnv, FORCE_COLOR: '0' }, windowsHide: true, timeout: 600_000, ...spawnOptions,
           });
           let stdout = '', stderr = '';
           child.stdout?.on('data', d => { stdout += d.toString(); });
@@ -2666,7 +2738,6 @@ function startScheduleTicker() {
     });
 
     profilesModule.init(log);
-    sessionProfiles.init(log);
     analyticsModule.init(log, () => mainWindow);
     whisperManager.init({
       log,

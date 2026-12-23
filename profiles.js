@@ -1,4 +1,5 @@
-// profiles.js — Claude session profiles: per-profile env var overrides
+// profiles.js — launch profiles: env var overrides plus, optionally, the CLI,
+// model and thinking level that make one a launch target (launch-targets.js)
 //
 // A profile is a named bundle of environment variables that get merged into
 // a session's pty env at spawn time. Values can be either:
@@ -14,6 +15,8 @@
 
 const fs = require('fs');
 const path = require('path');
+
+const { targetError } = require('./launch-targets');
 
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const ENV_REF_RE = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/;
@@ -32,8 +35,17 @@ function setProfilesPathForTesting(p) { _profilesPathOverride = p; }
 
 function profilesPath() {
   if (_profilesPathOverride) return _profilesPathOverride;
-  const { app } = require('electron');
-  return path.join(app.getPath('userData'), 'profiles.json');
+  if (process.env.SWITCHBOARD_PROFILES) return process.env.SWITCHBOARD_PROFILES;
+  if (process.versions.electron && process.type === 'browser') {
+    const { app } = require('electron');
+    return path.join(app.getPath('userData'), 'profiles.json');
+  }
+  // The `sb` command runs under plain node: same place, worked out by hand.
+  const home = require('os').homedir();
+  const base = process.platform === 'win32' ? process.env.APPDATA || path.join(home, 'AppData', 'Roaming')
+    : process.platform === 'darwin' ? path.join(home, 'Library', 'Application Support')
+      : process.env.XDG_CONFIG_HOME || path.join(home, '.config');
+  return path.join(base, 'switchboard', 'profiles.json');
 }
 
 function isPlainObject(o) {
@@ -52,6 +64,7 @@ function isValidProfile(p) {
     const v = p.env[k];
     if (typeof v !== 'string' || v.length > MAX_VALUE_LEN) return false;
   }
+  if (targetError(p)) return false;
   // Optional icon: must be a known short slug if present.
   if (p.icon !== undefined && p.icon !== null && p.icon !== '') {
     if (typeof p.icon !== 'string' || !ICON_KEY_RE.test(p.icon)) return false;

@@ -18,7 +18,7 @@ test('first run installs the full agent pack with stamp', () => {
   const res = bootstrap.ensureClaudeAssets({ log: noopLog });
   assert.equal(res.ok, true);
   assert.equal(res.updated, true);
-  for (const name of ['sb-plan.md', 'sb-decompose.md', 'sb-orchestrate.md', 'sb-work.md', 'sb-review.md', 'sb-merge.md']) {
+  for (const name of ['sb-plan.md', 'sb-decompose.md', 'sb-orchestrate.md', 'sb-work.md', 'sb-review.md', 'sb-merge.md', 'sb-delegate.md']) {
     const file = path.join(dir, 'commands', name);
     assert.ok(fs.existsSync(file), name + ' missing');
     const content = fs.readFileSync(file, 'utf8');
@@ -27,7 +27,7 @@ test('first run installs the full agent pack with stamp', () => {
   }
   const stamp = JSON.parse(fs.readFileSync(path.join(dir, bootstrap.STAMP_RELPATH), 'utf8'));
   assert.equal(stamp.hash, bootstrap.packHash(bootstrap.assetManifest()));
-  assert.equal(stamp.files.length, 6);
+  assert.equal(stamp.files.length, 7);
 });
 
 test('second run is a no-op (files untouched)', () => {

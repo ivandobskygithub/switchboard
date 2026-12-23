@@ -17,6 +17,11 @@
 //    else — collation, dates, and number formatting stay on the system
 //    default rather than being forced to some guessed region.
 
+// Left by the Claude Code session that started Switchboard, if one did. A child
+// that inherits them believes it is nested inside that session. Settings such
+// as CLAUDE_CODE_USE_BEDROCK or CLAUDE_CONFIG_DIR are the user's and stay.
+const PARENT_SESSION_VARS = /^(?:CLAUDECODE|CLAUDE_CODE_(?:ENTRYPOINT|SSE_PORT|SESSION_ID|SESSION_ATTENDED|CHILD_SESSION|CHILD_NOTES_DIR|PARENT_SESSION_ID|EXECPATH|MESSAGING_SOCKET|MESSAGING_TOKEN|STARTER_READS_FOLDER_SETTINGS)|CLAUDE_PID|CLAUDE_EFFORT|AI_AGENT|PI_CODING_AGENT)$/;
+
 const LOCALE_VARS = ['LC_ALL', 'LC_CTYPE', 'LANG'];
 
 function buildPtyEnv(sourceEnv) {
@@ -26,7 +31,8 @@ function buildPtyEnv(sourceEnv) {
       !k.startsWith('GOOGLE_API_KEY') &&
       k !== 'NODE_OPTIONS' &&
       k !== 'ORIGINAL_XDG_CURRENT_DESKTOP' &&
-      k !== 'WT_SESSION'
+      k !== 'WT_SESSION' &&
+      !PARENT_SESSION_VARS.test(k)
     )
   );
 

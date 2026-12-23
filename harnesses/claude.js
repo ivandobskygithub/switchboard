@@ -461,6 +461,8 @@ function buildLaunchArgs({ sessionId, isNew, options }) {
 
   if (options?.appendSystemPrompt) {
     args.push('--append-system-prompt', String(options.appendSystemPrompt));
+  } else if (options?.appendSystemPromptFile) {
+    args.push('--append-system-prompt-file', String(options.appendSystemPromptFile));
   }
 
   // A first prompt, as the positional argument. Only for a brand-new session:
@@ -472,7 +474,81 @@ function buildLaunchArgs({ sessionId, isNew, options }) {
   return args;
 }
 
+/** One unattended run: the prompt arrives on stdin, events leave on stdout. */
+function buildHeadlessArgs({ sessionId, isNew, options = {} }) {
+  const { initialPrompt: _prompt, chrome: _chrome, ...rest } = options;
+  const args = ['--print', '--output-format', 'stream-json', '--verbose', ...buildLaunchArgs({ sessionId, isNew, options: rest })];
+  if (options.maxBudgetUsd) args.push('--max-budget-usd', String(options.maxBudgetUsd));
+  return args;
+}
+
+/** Fold one stream-json event of a headless run into the result. */
+function readHeadlessEvent(event, result) {
+  if (event.session_id) result.nativeId = event.session_id;
+  if (event.type === 'assistant') {
+    for (const block of event.message?.content || []) {
+      if (block.type === 'text' && block.text) result.text = block.text;
+      if (block.type === 'tool_use') result.onActivity?.(block.name);
+    }
+    if (event.message?.model && event.message.model !== '<synthetic>') result.model = event.message.model;
+  }
+  if (event.type !== 'result') return;
+  if (typeof event.result === 'string' && event.result) result.text = event.result;
+  const u = event.usage || {};
+  result.usage = {
+    inputTokens: u.input_tokens || 0,
+    outputTokens: u.output_tokens || 0,
+    cacheTokens: (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0),
+  };
+  if (typeof event.total_cost_usd === 'number') result.costUSD = event.total_cost_usd;
+  result.error = event.is_error || (event.subtype && event.subtype !== 'success')
+    ? (event.errors?.join('; ') || event.result || event.subtype) : null;
+  result.complete = true;
+}
+
+/** Look in the folders of the likely directories first, then everywhere. */
+function findTranscript(sessionId, cwds = [], root = sessionsRoot()) {
+  const name = sessionId + '.jsonl';
+  let folders = cwds.filter(Boolean).map(encodeProjectPath);
+  for (let pass = 0; pass < 2; pass++) {
+    for (const folder of folders) {
+      const file = path.join(root, folder, name);
+      if (fs.existsSync(file)) return file;
+    }
+    try { folders = fs.readdirSync(root); } catch { return null; }
+  }
+  return null;
+}
+
+/** Token and cost totals of one transcript. */
+function readUsage(filePath) {
+  const total = { inputTokens: 0, outputTokens: 0, cacheTokens: 0, costUSD: 0, hasCost: false, found: false };
+  // One response is written as a line per content block, each repeating the
+  // whole response's usage. Count a message id once, at its last figures.
+  const byMessage = new Map();
+  let anonymous = 0;
+  const onLine = (line) => {
+    let entry;
+    try { entry = JSON.parse(line); } catch { return; }
+    const u = entry?.message?.usage || entry?.usage;
+    if (u) byMessage.set(entry.message?.id || `line-${anonymous++}`, u);
+    // Recorded under different keys across versions; only real numbers count.
+    const cost = entry?.costUSD ?? entry?.total_cost_usd ?? entry?.message?.costUSD;
+    if (typeof cost === 'number' && cost > 0) { total.costUSD += cost; total.hasCost = true; }
+  };
+  const { tail } = scanLines(filePath, 0, onLine);
+  if (tail) onLine(tail);
+  for (const u of byMessage.values()) {
+    total.found = true;
+    total.inputTokens += u.input_tokens || 0;
+    total.outputTokens += u.output_tokens || 0;
+    total.cacheTokens += (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
+  }
+  return total;
+}
+
 module.exports = {
+  buildHeadlessArgs, readHeadlessEvent, findTranscript, readUsage,
   id, label, binary, folderPrefix, groupsByProject,
   available, sessionsRoot, listFolders, folderPath, folderForProject,
   listTranscripts, sessionIdFromPath, transcriptPath,

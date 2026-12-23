@@ -42,6 +42,9 @@ const RUN_ACTIONS = {
 
 // Pre-seed a session JSONL (slug = runId) so the sidebar groups team
 // sessions under one collapsible row and `claude --resume` finds history.
+const profiles = require('./profiles');
+const { harnessOf } = require('./launch-targets');
+
 function seedSessionJsonl({ sessionId, cwd, slug, text }) {
   try {
     const folder = encodeProjectPath(cwd);
@@ -69,6 +72,11 @@ function seedSessionJsonl({ sessionId, cwd, slug, text }) {
   }
 }
 
+/** The CLI a launch target runs on; no target means the default one. */
+function harnessFor(profileId) {
+  try { return harnessOf(profiles.pickProfileForSession(profileId)); } catch { return 'claude'; }
+}
+
 // deps: { openTerminal, sendInput, isSessionActive, isSessionBusy, getMainWindow }
 // deps.ipcMain is injectable so the whole IPC surface is testable without
 // Electron (tests pass a recorder; production falls back to the real one).
@@ -88,6 +96,8 @@ function init(log, deps) {
       removeTaskWorktree: wt.removeTaskWorktree,
       removeRunWorktrees: wt.removeRunWorktrees,
       rolePrompt: tpl.rolePrompt,
+      harnessFor,
+      commandFor: tpl.commandFor,
       computeSpend: (projectPath, run, tasks) => orchCost.runUsage(projectPath, run, tasks).run,
       runValidation: deps.runValidation, // wired in main.js (shell exec in a worktree)
     },
@@ -203,7 +213,8 @@ function init(log, deps) {
 
     // Spawn the master session — the only interactive role.
     const masterSessionId = crypto.randomUUID();
-    const seeded = seedSessionJsonl({
+    const masterHarness = harnessFor(run.roles.master?.profileId);
+    const seeded = masterHarness === 'claude' && seedSessionJsonl({
       sessionId: masterSessionId, cwd: resolved, slug: run.id, text: tpl.masterWelcome(run),
     });
     run.masterSessionId = masterSessionId;
@@ -213,7 +224,9 @@ function init(log, deps) {
     const res = await deps.openTerminal(masterSessionId, resolved, !seeded, {
       profileId: masterCfg.profileId || undefined,
       permissionMode: masterCfg.permissionMode || 'acceptEdits',
-      initialPrompt: tpl.masterBootPrompt(run),
+      initialPrompt: tpl.commandFor(tpl.masterBootPrompt(run), masterHarness),
+      sessionName: masterHarness === 'claude' ? undefined : `Master: ${run.title}`.slice(0, 100),
+      orchestration: { runId: run.id, role: 'master' },
       appendSystemPrompt: tpl.rolePrompt('master', run, resolved, null),
     });
     if (!res || !res.ok) {

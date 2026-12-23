@@ -1,9 +1,8 @@
 // orch-cost.js — token/cost telemetry for Agent Teams runs.
 //
-// Every worker/reviewer/master session writes a JSONL transcript under
-// ~/.claude/projects/<encoded-cwd>/<sessionId>.jsonl. Assistant turns carry a
-// `usage` block (input/output/cache tokens) and, when Claude Code provides
-// it, a per-turn cost (`costUSD`). We sum those by the session ids a task
+// Every worker, reviewer and master session writes a transcript in its CLI's
+// own format and place; the harness turns one into token and cost totals. We
+// sum those by the session ids a task
 // owns, and roll the result up per task, per complexity tier, and per run.
 //
 // Tokens are always reported (reliable). Cost is reported only when the
@@ -14,15 +13,12 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const proto = require('./orch-protocol');
-const { encodeProjectPath } = require('./encode-project-path');
+const claude = require('./harnesses/claude');
+const { allHarnesses } = require('./harnesses');
+const appStore = require('./app-store');
 
 let PROJECTS_DIR = path.join(os.homedir(), '.claude', 'projects');
 function setProjectsDirForTesting(dir) { PROJECTS_DIR = dir; _cache.clear(); }
-
-// MUST match Claude CLI's folder naming exactly (hash suffix for >200 chars),
-// or transcripts for long worktree paths land in the wrong / a missing folder
-// and cost is misattributed. Reuse the canonical encoder.
-function encodeFolder(p) { return encodeProjectPath(p); }
 
 // Per-file usage cache keyed by path → {mtimeMs, usage}. computeSpend runs
 // every reconcile when a budget cap is set; without this it would re-parse
@@ -42,54 +38,38 @@ function addInto(acc, b) {
   acc.found = acc.found || b.found;
 }
 
-// Find a session transcript. Worker sessions run with cwd = their worktree, so
-// try the task's recorded worktree folder first, then the project folder, then
-// a last-resort scan of PROJECTS_DIR (bounded, cheap: it's a readdir + stat).
+// Find a session's transcript, whichever CLI wrote it. Worker sessions run
+// with cwd = their worktree, so those folders are tried first.
 function findTranscript(sessionId, candidateCwds) {
-  for (const cwd of candidateCwds) {
-    if (!cwd) continue;
-    const f = path.join(PROJECTS_DIR, encodeFolder(cwd), `${sessionId}.jsonl`);
-    if (fs.existsSync(f)) return f;
+  // Codex mints its own id after the launch; the store knows the new one.
+  const id = appStore.attempt(s => s.currentNative(sessionId), sessionId);
+  const file = claude.findTranscript(id, candidateCwds, PROJECTS_DIR);
+  if (file) return { harness: claude, file };
+  for (const harness of allHarnesses()) {
+    if (harness === claude || !harness.findTranscript) continue;
+    const found = harness.findTranscript(id);
+    if (found) return { harness, file: found };
   }
-  try {
-    for (const folder of fs.readdirSync(PROJECTS_DIR)) {
-      const f = path.join(PROJECTS_DIR, folder, `${sessionId}.jsonl`);
-      if (fs.existsSync(f)) return f;
-    }
-  } catch {}
   return null;
 }
 
 function sessionUsage(sessionId, candidateCwds) {
-  const file = findTranscript(sessionId, candidateCwds);
   const out = emptyUsage();
-  if (!file) return out;
+  const hit = findTranscript(sessionId, candidateCwds);
+  if (!hit) return out;
   out.sessions = 1;
-  // Skip re-parsing an unchanged transcript.
-  let mtimeMs = 0;
-  try { mtimeMs = fs.statSync(file).mtimeMs; } catch { return out; }
-  const cached = _cache.get(file);
-  if (cached && cached.mtimeMs === mtimeMs) return { ...cached.usage, sessions: 1 };
-  let raw;
-  try { raw = fs.readFileSync(file, 'utf8'); } catch { return out; }
-  for (const line of raw.split('\n')) {
-    if (!line) continue;
-    let e;
-    try { e = JSON.parse(line); } catch { continue; }
-    const u = e?.message?.usage || e?.usage;
-    if (u) {
-      out.found = true;
-      out.inputTokens += (u.input_tokens || 0);
-      out.outputTokens += (u.output_tokens || 0);
-      out.cacheTokens += (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
+  try {
+    // Skip re-parsing an unchanged transcript.
+    const { mtimeMs } = fs.statSync(hit.file);
+    let cached = _cache.get(hit.file);
+    if (!cached || cached.mtimeMs !== mtimeMs) {
+      cached = { mtimeMs, usage: hit.harness.readUsage(hit.file) };
+      _cache.set(hit.file, cached);
     }
-    // Claude Code records per-turn cost under a few possible keys depending on
-    // version; accept any of them and only count real numbers.
-    const cost = e?.costUSD ?? e?.total_cost_usd ?? e?.message?.costUSD;
-    if (typeof cost === 'number' && cost > 0) { out.costUSD += cost; out.hasCost = true; }
+    return { ...out, ...cached.usage };
+  } catch {
+    return out;
   }
-  _cache.set(file, { mtimeMs, usage: { ...out } });
-  return out;
 }
 
 // Roll up usage for a whole run. Returns:

@@ -1,7 +1,7 @@
 // Harness registry.
 //
 // A "harness" is a CLI that drives a model and records its sessions on disk —
-// `claude`, and (next) `codex`. Each one owns its transcript layout, its
+// `claude`, `codex` and `pi`. Each one owns its transcript layout, its
 // transcript format, and its launch flags; the rest of the app addresses them
 // only through the shape below.
 //
@@ -28,11 +28,17 @@
 //   titleIndexPath()           optional external title-index path
 //   readSessionTitles()        optional Map<sessionId, title> from that index
 //   buildLaunchArgs({ sessionId, isNew, options }) → argv after the binary
+//   buildHeadlessArgs({ sessionId, isNew, options }) → argv for one unattended
+//     run that reads its prompt from stdin and prints JSON events
+//   readHeadlessEvent(event, result)  fold one such event into the result
+//   findTranscript(sessionId, cwds?)  transcript path from the id alone, or null
+//   readUsage(file)            { inputTokens, outputTokens, cacheTokens, costUSD, hasCost, found }
 
 const claude = require('./claude');
 const codex = require('./codex');
+const pi = require('./pi');
 
-const HARNESSES = { [claude.id]: claude, [codex.id]: codex };
+const HARNESSES = { [claude.id]: claude, [codex.id]: codex, [pi.id]: pi };
 
 const DEFAULT_HARNESS = claude.id;
 

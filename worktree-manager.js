@@ -84,7 +84,8 @@ async function ensureIntegrationBranch(projectPath, branch) {
 }
 
 // Create (or reuse) the task worktree. Returns { ok, path, branch, reused }.
-async function ensureTaskWorktree(projectPath, runId, taskId, integrationBranch) {
+// With `startPoint`, `integrationBranch` is a commit to branch from as it is.
+async function ensureTaskWorktree(projectPath, runId, taskId, integrationBranch, { startPoint = false } = {}) {
   if (!RUN_ID_RE.test(runId || '')) return { ok: false, error: 'invalid runId' };
   if (!TASK_ID_RE.test(taskId || '')) return { ok: false, error: 'invalid taskId' };
   if (!isValidBranch(integrationBranch)) return { ok: false, error: 'invalid integration branch' };
@@ -96,8 +97,10 @@ async function ensureTaskWorktree(projectPath, runId, taskId, integrationBranch)
     return { ok: true, path: wtPath, branch, reused: true };
   }
 
-  const ib = await ensureIntegrationBranch(projectPath, integrationBranch);
-  if (!ib.ok) return ib;
+  if (!startPoint) {
+    const ib = await ensureIntegrationBranch(projectPath, integrationBranch);
+    if (!ib.ok) return ib;
+  }
 
   fs.mkdirSync(path.dirname(wtPath), { recursive: true });
 

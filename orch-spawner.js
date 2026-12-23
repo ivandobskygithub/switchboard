@@ -582,10 +582,13 @@ class OrchSpawner {
     // that routes leaf tasks to cheap/local models and hard ones to Opus.
     const profileId = proto.resolveProfile(run, task, role);
     const base = this.deps.rolePrompt(role, run, projectPath, task) || '';
+    const harness = this._harnessFor(profileId);
     return {
       profileId: profileId || undefined,
       permissionMode: roleCfg.permissionMode || 'acceptEdits',
-      initialPrompt,
+      initialPrompt: this._command(initialPrompt, harness),
+      // Claude sessions are titled through their seeded transcript.
+      sessionName: harness === 'claude' ? undefined : `${task.id} ${role}: ${task.title}`.replace(/\s+/g, ' ').slice(0, 100),
       appendSystemPrompt: (extraSystemPrompt ? `${base}\n\n${extraSystemPrompt}` : base) || undefined,
       mcpEmulation: false,
       // Worktree sessions need access to the protocol files, which live
@@ -594,6 +597,12 @@ class OrchSpawner {
       orchestration: { runId: run.id, taskId: task.id, role },
     };
   }
+
+  // Which CLI a launch target runs on. Without the dep everything is Claude.
+  _harnessFor(profileId) { return this.deps.harnessFor?.(profileId) || 'claude'; }
+
+  // Claude and Pi know the /sb-* commands; Codex is sent to the file instead.
+  _command(text, harness) { return this.deps.commandFor ? this.deps.commandFor(text, harness) : text; }
 
   async _prepareCwd(projectPath, run, policy, task) {
     if (policy.isolation === 'none') {
@@ -605,7 +614,9 @@ class OrchSpawner {
   }
 
   async _spawnSession(projectPath, run, task, role, cwd, initialPrompt, sessionId, extraSystemPrompt) {
-    const seeded = this.deps.seedSessionJsonl({
+    // Only Claude resumes from a transcript it did not write itself.
+    const isClaude = this._harnessFor(proto.resolveProfile(run, task, role)) === 'claude';
+    const seeded = isClaude && this.deps.seedSessionJsonl({
       sessionId,
       cwd,
       slug: run.id,
@@ -683,7 +694,7 @@ class OrchSpawner {
     // context is intact); a failed PTY write falls through to a resume.
     const lastSession = (task.sessionIds || []).slice(-1)[0];
     if (lastSession && this.deps.isSessionActive(lastSession)) {
-      if (this.deps.sendInput(lastSession, prompt + '\r')) {
+      if (this.deps.sendInput(lastSession, this._command(prompt, this._harnessFor(proto.resolveProfile(run, task, role))) + '\r')) {
         this._completeDispatch(projectPath, run, task, 'spawning',
           { pendingSessionId: null }, 'rework-nudged', lastSession);
         return true;
@@ -902,7 +913,7 @@ class OrchSpawner {
       return;
     }
     q.retries = 0;
-    const text = `[switchboard] ${q.lines.join('; ')} — run /sb-orchestrate to continue.`;
+    const text = this._command(`[switchboard] ${q.lines.join('; ')} — run /sb-orchestrate to continue.`, this._harnessFor(run.roles.master?.profileId));
     this.deps.sendInput(master, text + '\r');
     proto.appendEvent(q.projectPath, q.runId, { type: 'master-nudged', lines: q.lines });
     this.log.info(`[orch] nudged master of ${q.runId}: ${q.lines.join('; ')}`);

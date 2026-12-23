@@ -275,3 +275,33 @@ test('approved task nudges the idle master once, batched', async () => {
     watcher.dispose();
   }
 });
+
+test('a worker on a Pi target starts fresh and named, without a Claude transcript', async () => {
+  const project = tmpProject();
+  const run = makeActiveRun(project);
+  proto.writeTask(project, run.id, { id: 'T-1', title: 'do it', status: 'ready', kind: 'leaf' });
+  const watcher = new OrchWatcher();
+  const { calls, deps } = makeHarness();
+  const spawner = new OrchSpawner({ watcher, deps: { ...deps, harnessFor: id => id === 'deepseek' ? 'pi' : 'claude' } });
+  try {
+    watcher.watchProject(project);
+    await spawner.reconcile(project);
+    const call = calls.openTerminal[0];
+    assert.equal(call.isNew, true);
+    assert.equal(calls.seeds.length, 0);
+    assert.equal(call.opts.sessionName, 'T-1 worker: do it');
+    assert.equal(call.opts.initialPrompt, `/sb-work ${run.id} T-1`);
+  } finally { spawner.stop(); watcher.dispose(); }
+});
+
+test('codex is pointed at the command file, others keep the command', () => {
+  const { commandFor } = require('../orch-templates');
+  assert.equal(commandFor('/sb-work r T-1', 'pi'), '/sb-work r T-1');
+  assert.match(commandFor('/sb-work r T-1', 'codex'), /sb-work\.md, where \$ARGUMENTS .*: r T-1$/);
+});
+
+test('a role keeps a valid permission mode and drops an invalid one', () => {
+  const { run } = proto.createRun(tmpProject(), { title: 'x', roles: { ...ROLES, worker: { permissionMode: 'bypassPermissions' }, reviewer: { permissionMode: 'rm -rf' } } });
+  assert.equal(run.roles.worker.permissionMode, 'bypassPermissions');
+  assert.equal(run.roles.reviewer.permissionMode, undefined);
+});
