@@ -651,7 +651,8 @@ function buildLaunchArgs({ sessionId, isNew, options }) {
 
   // A first prompt, as codex's positional argument. Fresh sessions only; a
   // resume or fork already has a conversation.
-  if (isNew && !options?.forkFrom && options?.initialPrompt) {
+  // promptOnResume: Agent Teams hands a resumed worker its next instructions.
+  if ((isNew || options?.promptOnResume) && !options?.forkFrom && options?.initialPrompt) {
     // Codex has no flag for extra instructions, so they lead the first prompt.
     const system = options.appendSystemPromptFile ? `First read ${options.appendSystemPromptFile}: it describes your role. Then: `
       : options.appendSystemPrompt ? `${options.appendSystemPrompt}\n\n` : '';

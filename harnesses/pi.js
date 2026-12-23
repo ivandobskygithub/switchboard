@@ -270,7 +270,8 @@ function buildLaunchArgs({ sessionId, isNew, options }) {
   // The /sb-* commands, kept out of ~/.pi so other pi sessions stay as they were.
   const prompts = inDataDir('prompts-sb');
   if (fs.existsSync(prompts)) args.push('--prompt-template', prompts);
-  if (isNew && !options?.forkFrom && options?.initialPrompt) args.push(String(options.initialPrompt));
+  // promptOnResume: Agent Teams hands a resumed worker its next instructions.
+  if ((isNew || options?.promptOnResume) && !options?.forkFrom && options?.initialPrompt) args.push(String(options.initialPrompt));
   return args;
 }
 

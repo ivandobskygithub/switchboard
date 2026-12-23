@@ -271,6 +271,14 @@
     _state.chunkDropped = false;
     _state.chunkSent = 0;
 
+    // Nothing after this point is saved, so end the dictation now instead of
+    // showing "Listening" until the user stops. stopAndTranscribe reports why.
+    // Deferred: it waits for the chain this is called from.
+    const chunkFailed = () => {
+      _state.chunkDropped = true;
+      setTimeout(() => { if (_state.recorder === recorder) stopAndTranscribe(); }, 0);
+    };
+
     recorder.ondataavailable = (e) => {
       if (!e || !e.data || !e.data.size) return;
       const blob = e.data;
@@ -287,7 +295,7 @@
           const buf = new Uint8Array(await blob.arrayBuffer());
           const ack = await window.api.voiceRecord.chunk(recordingId, seq, buf);
           if (!ack || !ack.ok) {
-            _state.chunkDropped = true;
+            chunkFailed();
             logVoice('error', 'chunk-rejected', {
               seq, error: (ack && ack.error) || 'no ack', expectedSeq: ack && ack.expectedSeq,
             });
@@ -297,7 +305,7 @@
           _state.bytesReceived += buf.byteLength;
           _state.chunkSent += 1;
         } catch (err) {
-          _state.chunkDropped = true;
+          chunkFailed();
           logVoice('error', 'chunk-forward-failed', { seq, error: err.message || String(err) });
         }
       });
@@ -385,7 +393,7 @@
     _state.recordingId = null;
     _state.recordingPath = null;
 
-    if (elapsed < MIN_RECORDING_MS) {
+    if (elapsed < MIN_RECORDING_MS && !chunkDropped) {
       // Cancel the recording so we don't leave a tiny file behind.
       try { await window.api.voiceRecord.cancel(recordingId); } catch {}
       showIndicator('Too short', 'Hold longer', 'error');

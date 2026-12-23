@@ -11,13 +11,15 @@ const { spawn } = require('child_process');
 const { StringDecoder } = require('string_decoder');
 const { getHarness } = require('./harnesses');
 const { harnessOf, applyTarget, costIsReal } = require('./launch-targets');
-const { resolveEnv } = require('./profiles');
+const { withTargetEnv } = require('./profiles');
+const { inDataDir } = require('./data-dir');
 const { buildPtyEnv } = require('./pty-env');
 const { resolveShell, isWslShell } = require('./shell-profiles');
-const { buildCommand, childArgs } = require('./launch-command');
+const { buildCommand, childArgs, spoolPrompts } = require('./launch-command');
 
 const STDERR_KEEP = 4000;
 const EXIT_GRACE_MS = 10_000;
+const PIPE_GRACE_MS = 2000;
 
 /** Stop a child and everything it started. */
 function killTree(child) {
@@ -28,6 +30,24 @@ function killTree(child) {
     try { process.kill(-child.pid, 'SIGTERM'); } catch {}
     setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} }, 3000).unref();
   }
+}
+
+/**
+ * Call back once a child is over: when its pipes closed, or shortly after it
+ * exited if something it left behind (a dev server) still holds them. That
+ * process cannot be found through the child any more, and may be wanted.
+ */
+function onEnd(child, callback) {
+  let over = false;
+  const end = (code, error) => { if (!over) { over = true; callback(code, error); } };
+  child.on('error', err => end(null, err.message));
+  child.on('close', code => end(code));
+  child.on('exit', code => setTimeout(() => {
+    if (over) return;
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+    end(code);
+  }, PIPE_GRACE_MS));
 }
 
 /**
@@ -55,7 +75,7 @@ function runAgent({
 }) {
   const harness = getHarness(harnessOf(target));
   const id = resume || sessionId || crypto.randomUUID();
-  const launchOptions = applyTarget(options, target);
+  let launchOptions = applyTarget(options, target);
   const started = Date.now();
   const result = {
     ok: false, text: '', error: null, nativeId: resume || null, model: target?.model || null,
@@ -80,6 +100,9 @@ function runAgent({
 
     let resolvedShell = shell || resolveShell('auto');
     if (isWslShell(resolvedShell.path)) resolvedShell = resolveShell('auto');
+    if (harness.id === 'codex' && launchOptions.appendSystemPrompt) {
+      if (!resume) prompt = `${launchOptions.appendSystemPrompt}\n\n${prompt}`; // codex has no flag for it
+    } else launchOptions = spoolPrompts(launchOptions, { shell: resolvedShell.path, dir: inDataDir('prompts') });
     const built = buildCommand({
       shell: resolvedShell.path, binary: harness.binary,
       argv: harness.buildHeadlessArgs({ sessionId: id, isNew: !resume, options: launchOptions }),
@@ -91,7 +114,7 @@ function runAgent({
     let child;
     try {
       child = spawn(resolvedShell.path, args, {
-        cwd, env: { ...buildPtyEnv(baseEnv), ...resolveEnv(target?.env || {}, baseEnv), ...extraEnv },
+        cwd, env: { ...withTargetEnv(buildPtyEnv(baseEnv), target).env, ...extraEnv },
         stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32', ...spawnOptions,
       });
     } catch (err) { finish(null, err.message); return; }
@@ -116,20 +139,15 @@ function runAgent({
     child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-STDERR_KEEP); });
     child.stdin.on('error', () => {}); // the CLI exited before reading it all
     child.stdin.end(prompt);
-    let settled = false;
-    const done = (code, error) => {
-      if (settled) return;
-      settled = true;
+    onEnd(child, (code, error) => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
       parser.end();
       const killedAfterAnswer = grace && !stopped && result.complete && code !== 0;
       clearTimeout(grace);
       finish(killedAfterAnswer && !result.error ? 0 : code, stopped || error);
-    };
-    child.on('error', err => done(null, err.message));
-    child.on('close', code => done(code));
+    });
   });
 }
 
-module.exports = { runAgent, lineParser, killTree };
+module.exports = { runAgent, lineParser, killTree, onEnd };

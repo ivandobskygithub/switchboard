@@ -83,3 +83,36 @@ test('two processes can share the file', () => {
   assert.equal(a.get(x.id).state, 'done');
   a.close(); b.close();
 });
+
+test('a session handed over and then resumed ends when that one ends', () => {
+  const s = new SessionStore(':memory:');
+  s.recordLaunch('A', { harness: 'claude', pid: 1 });
+  s.recordExit('A');
+  s.recordLaunch('B', { harness: 'pi', pid: 1 }, { continues: 'A' });
+  s.recordExit('B');
+  s.recordLaunch('A', { harness: 'claude', pid: 1 });
+  assert.equal(s.byNative('A').links.at(-1).nativeId, 'A');
+  assert.equal(s.recordExit('A').state, 'done');
+});
+
+test('a delegated session opened in the app is no longer sb\'s to kill', () => {
+  const s = new SessionStore(':memory:');
+  const { id } = s.create({ harness: 'pi', kind: 'delegate', state: 'done' });
+  s.link(id, { harness: 'pi', nativeId: 'n' });
+  s.recordLaunch('n', { harness: 'pi', pid: process.pid });
+  assert.equal(s.get(id).kind, 'interactive');
+});
+
+test('the last target is remembered with whether it was chosen, also in an older store', () => {
+  const fs = require('fs'), path = require('path');
+  const file = path.join(fs.mkdtempSync(path.join(require('os').tmpdir(), 'sb-store-')), 's.db');
+  const { DatabaseSync } = require('node:sqlite');
+  const old = new DatabaseSync(file);
+  old.exec('CREATE TABLE links (native_id TEXT NOT NULL, harness TEXT NOT NULL, session_id TEXT NOT NULL, target_id TEXT, seq INTEGER NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (native_id, harness))');
+  old.close();
+  const s = new SessionStore(file);
+  s.recordLaunch('d', { harness: 'claude', targetId: 'opus', picked: false });
+  s.recordLaunch('c', { harness: 'claude', targetId: 'opus' });
+  assert.deepEqual([s.lastTarget('d'), s.lastTarget('c'), s.lastTarget('x')], [{ id: 'opus', picked: false }, { id: 'opus', picked: true }, null]);
+  s.close();
+});

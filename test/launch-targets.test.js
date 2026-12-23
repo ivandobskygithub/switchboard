@@ -63,3 +63,16 @@ test('targets are found by id, name or unambiguous part', () => {
   assert.equal(findTarget(profiles, 'e'), null);
   assert.equal(findTarget(profiles, ''), null);
 });
+
+test('resuming on a recalled default target keeps the folder\'s model', () => {
+  const { resolveLaunch, applyTarget } = require('../launch-targets');
+  const profiles = [{ id: 'opus', name: 'Opus', env: {}, model: 'opus' }, { id: 'pi', name: 'Pi', env: {}, harness: 'pi' }];
+  const resume = (recalled, extra) => resolveLaunch({ profiles, defaultProfileId: 'pi', recorded: 'claude', recalled, ...extra });
+  const asDefault = resume({ id: 'opus', picked: false });
+  assert.equal(applyTarget({ model: 'sonnet' }, asDefault.profile, asDefault).model, 'sonnet');
+  const asChoice = resume({ id: 'opus', picked: true });
+  assert.equal(applyTarget({ model: 'sonnet' }, asChoice.profile, asChoice).model, 'opus');
+  assert.equal(resume({ id: 'pi', picked: true }).profile, null); // wrote by another CLI
+  assert.equal(resume({ id: 'gone', picked: true }).ok, true);
+  assert.equal(resume({ id: 'opus', picked: true }, { profileId: 'none' }).profile, null);
+});

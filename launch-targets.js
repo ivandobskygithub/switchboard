@@ -55,7 +55,13 @@ function applyTarget(options, profile, { picked = true } = {}) {
  * only be resumed there, so a picked target for another CLI is an error (that
  * is what a handoff is for) and a default one is ignored.
  */
-function resolveLaunch({ profileId, runtime, recorded, profiles, defaultProfileId }) {
+function resolveLaunch({ profileId, runtime, recorded, profiles, defaultProfileId, recalled = null }) {
+  // A resumed session goes back to the target it last ran on, on the same
+  // terms: one that was only the default still does not override the folder.
+  if (!profileId && recalled) {
+    const last = profiles.find(p => p.id === recalled.id && (!recorded || harnessOf(p) === recorded));
+    if (last) return { ok: true, runtime: harnessOf(last), profile: last, picked: recalled.picked };
+  }
   const byId = (id) => profiles.find(p => p.id === id) || null;
   const picked = profileId && profileId !== 'none' ? byId(profileId) : null;
   if (profileId && profileId !== 'none' && !picked) {

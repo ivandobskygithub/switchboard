@@ -60,3 +60,28 @@ test('events are split on newlines only, across chunks', () => {
   p.end();
   assert.deepEqual(seen, ['a\u2028b', 'é']);
 });
+
+test('an agent that exits but leaves a helper on its pipes still ends the run', async () => {
+  const { onEnd } = require('../agent-runner');
+  const { EventEmitter } = require('events');
+  const child = Object.assign(new EventEmitter(), { stdout: { destroy() { this.gone = true; } }, stderr: { destroy() {} } });
+  const ended = new Promise(r => onEnd(child, (...a) => r(a)));
+  child.emit('exit', 0); // and never 'close'
+  assert.deepEqual(await ended, [0, undefined]);
+  assert.equal(child.stdout.gone, true);
+});
+
+test('delegated work does not inherit the backend of the session that delegates', async () => {
+  const { withTargetEnv } = require('../profiles');
+  const { buildPtyEnv } = require('../pty-env');
+  const host = { PATH: 'p', ANTHROPIC_BASE_URL: 'https://gateway.corp', LANG: 'C.UTF-8' };
+  const deepseek = { env: { ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic', ANTHROPIC_MODEL: 'deepseek-flash' } };
+  const session = withTargetEnv(host, deepseek).env;
+  assert.equal(session.ANTHROPIC_BASE_URL, 'https://api.deepseek.com/anthropic');
+  // Opus has no variables of its own: it gets the machine's, not DeepSeek's.
+  assert.deepEqual(withTargetEnv(buildPtyEnv(session), { env: {} }).env, host);
+  // Nested twice, still the machine's.
+  const nested = withTargetEnv(buildPtyEnv(session), { env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:8080' } }).env;
+  assert.deepEqual(buildPtyEnv(nested), host);
+  assert.equal('SWITCHBOARD_HOST_ENV' in buildPtyEnv({ ...host, SWITCHBOARD_HOST_ENV: 'broken{' }), false);
+});

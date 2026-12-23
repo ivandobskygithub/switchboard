@@ -171,7 +171,9 @@ async function main(argv, { env = process.env, out = s => process.stdout.write(s
     if (values.worktree) {
       tree = await delegateWorktree(cwd, values.worktree);
       if (!tree.ok) throw new UsageError(`worktree: ${tree.error}`);
-      cwd = tree.path;
+      // Stay in the folder the user was in, inside the new checkout.
+      cwd = path.join(tree.path, path.relative(fs.realpathSync.native(tree.root), fs.realpathSync.native(cwd)));
+      if (!fs.existsSync(cwd)) throw new UsageError(`${path.relative(tree.path, cwd)} is not in the worktree: commit it first`);
       err(`worktree ${tree.path} (branch ${tree.branch})`);
     }
     if (command === 'run') return report(await delegate({ ...common, target, prompt, cwd }));

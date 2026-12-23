@@ -126,3 +126,70 @@ test('a worktree branches from the current commit and is reused', async () => {
   assert.equal((await delegateWorktree(dir, 'job')).reused, true);
   assert.doesNotMatch(git('status', '--porcelain', '-uall'), /worktrees/);
 });
+
+test('keep-going with commits: a failed item\'s changes stay out of the next commit', async () => {
+  const { dir, git, file } = repo();
+  const runner = async ({ prompt }) => {
+    const first = prompt.includes('\nfirst\n');
+    fs.writeFileSync(path.join(dir, first ? 'broken.js' : 'good.js'), 'x');
+    if (first) fs.writeFileSync(path.join(dir, 'TODO.md'), fs.readFileSync(file, 'utf8')); // the list is not stashed
+    return first ? ok('BLOCKED: no idea') : ok();
+  };
+  const r = await runTodo({ store: new SessionStore(':memory:'), file, target, cwd: dir, commit: true, keepGoing: true, runner, env: process.env });
+  assert.deepEqual(r.results.map(x => x.ok), [false, true]);
+  assert.match(r.results[0].error, /git stash/);
+  assert.deepEqual(git('show', '--name-only', '--format=', 'HEAD').trim().split('\n').sort(), ['TODO.md', 'good.js']);
+  assert.match(git('stash', 'list'), /failed item: first/);
+  assert.match(git('stash', 'show', '--name-only'), /broken\.js/);
+  assert.equal(fs.existsSync(path.join(dir, 'broken.js')), false);
+});
+
+test('a reviewer is started read-only on every CLI', async () => {
+  const { dir, file } = repo();
+  const seen = [];
+  const runner = async (o) => { seen.push(o); return ok(o.target === reviewer ? 'VERDICT: APPROVED' : 'did it'); };
+  await runTodo({ store: new SessionStore(':memory:'), file, target, reviewTarget: reviewer, cwd: dir, limit: 1, options: { permissionMode: 'bypassPermissions' }, runner, env: process.env });
+  assert.deepEqual(seen.map(o => o.options.permissionMode), ['bypassPermissions', 'dontAsk']);
+  const { getHarness } = require('../harnesses');
+  const args = (id) => getHarness(id).buildHeadlessArgs({ sessionId: 's', isNew: true, options: seen[1].options }).join(' ');
+  assert.match(args('claude'), /--allowedTools Read,Glob,Grep --disallowedTools Edit,Write,NotebookEdit/);
+  assert.match(args('codex'), /--sandbox read-only/);
+  assert.match(args('pi'), /--tools read,grep,find,ls/);
+});
+
+test('the list may be the only uncommitted file, in a subfolder and brand new', async () => {
+  const { dir, git } = repo();
+  const sub = path.join(dir, 'packages', 'api');
+  fs.mkdirSync(sub, { recursive: true });
+  const file = path.join(sub, 'my todo.md');
+  fs.writeFileSync(file, '- [ ] a\n');
+  const runner = async () => { fs.writeFileSync(path.join(sub, 'a.js'), 'x'); return ok(); };
+  const go = () => runTodo({ store: new SessionStore(':memory:'), file, target, cwd: sub, commit: true, runner, env: process.env });
+  const r = await go();
+  assert.equal(r.ok, true, r.error);
+  assert.match(git('show', '--name-only', '--format=', 'HEAD'), /packages\/api\/a\.js/);
+  fs.writeFileSync(path.join(dir, 'other.txt'), 'x');
+  assert.match((await go()).error, /uncommitted/);
+});
+
+test('sb in a subfolder with --worktree works in the same subfolder', async () => {
+  const { dir, git } = repo();
+  fs.mkdirSync(path.join(dir, 'packages', 'api'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'packages', 'api', 'x.js'), '');
+  git('add', '.'); git('commit', '-qm', 'api');
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-data-'));
+  fs.mkdirSync(path.join(data, 'electron'));
+  fs.writeFileSync(path.join(data, 'electron', 'profiles.json'), JSON.stringify({ profiles: [target] }));
+  const saved = { d: process.env.SWITCHBOARD_DATA_DIR, p: process.env.SWITCHBOARD_PROFILES };
+  process.env.SWITCHBOARD_DATA_DIR = data; delete process.env.SWITCHBOARD_PROFILES;
+  try {
+    const seen = [];
+    // The target is found in the data folder's own profiles.
+    const code = await require('../sb-cli').main(['run', '--to', 'Qwen', '--cwd', path.join(dir, 'packages', 'api'), '--worktree', 'w', 'go'],
+      { runner: async (o) => { seen.push(o.cwd); return ok(); }, out() {}, err() {} });
+    assert.equal(code, 0);
+    assert.match(seen[0].replace(/\\/g, '/'), /\.switchboard\/worktrees\/.*\/packages\/api$/);
+  } finally {
+    for (const [k, v] of [['SWITCHBOARD_DATA_DIR', saved.d], ['SWITCHBOARD_PROFILES', saved.p]]) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
+});

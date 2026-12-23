@@ -167,9 +167,15 @@ test('targets, store and handover work in the real app', { timeout: 170_000, ski
         proto.writeRun(project, { ...proto.readRun(project, run.id), status: 'active' });
         return { cli, id: run.id, fn };
       });
+      await cdp.eval(`window._screens = {}; window.api.onTerminalData((id, d) => { window._screens[id] = ((window._screens[id] || '') + d).slice(-20000); }); 1`);
       await cdp.eval(`window.api.orchestration.watchProjects([${js(project)}])`);
       for (const { cli, id, fn } of runs) {
-        const task = await waitUntil(() => { const t = proto.readTask(project, id, 'T-1'); return t.status === 'needs_review' && t; }, { label: `worker on ${cli} to ask for review`, timeoutMs: 100_000 });
+        const task = await waitUntil(() => { const t = proto.readTask(project, id, 'T-1'); return t.status === 'needs_review' && t; }, { label: `worker on ${cli} to ask for review`, timeoutMs: 75_000 }).catch(async (err) => {
+          // What its terminal shows is usually the question it is waiting on.
+          const screen = await cdp.eval(`window._screens[${js(proto.readTask(project, id, 'T-1').sessionIds?.at(-1) || '')}] || ''`);
+          err.message += `\n--- terminal ---\n${screen.replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, '').replace(/\x1b\[[0-9;?<>=]*[ -/]*[@-~]/g, ' ').replace(/\s*\n\s*/g, '\n').slice(-3000)}`;
+          throw err;
+        });
         assert.match(git('show', `${task.branch}:${fn}.js`), /module\.exports/);
       }
       const workers = await cdp.eval(`window.api.store.list({ kind: 'team' })`);

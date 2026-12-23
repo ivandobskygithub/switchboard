@@ -417,6 +417,7 @@ function buildLaunchArgs({ sessionId, isNew, options }) {
   // Otherwise project attachments can consume a schedule's entire prompt
   // as one more --add-dir value, leaving an empty interactive session.
   if (options?.allowedTools) args.push('--allowedTools', String(options.allowedTools));
+  if (options?.disallowedTools) args.push('--disallowedTools', String(options.disallowedTools));
   if (options?.addDirs) {
     const dirs = String(options.addDirs).split(',').map(d => d.trim()).filter(Boolean);
     for (const dir of dirs) args.push('--add-dir', dir);
@@ -467,7 +468,8 @@ function buildLaunchArgs({ sessionId, isNew, options }) {
 
   // A first prompt, as the positional argument. Only for a brand-new session:
   // a resume continues where it was, and a fork carries its parent's prompt.
-  if (isNew && !options?.forkFrom && options?.initialPrompt) {
+  // promptOnResume: Agent Teams hands a resumed worker its next instructions.
+  if ((isNew || options?.promptOnResume) && !options?.forkFrom && options?.initialPrompt) {
     args.push(String(options.initialPrompt));
   }
 

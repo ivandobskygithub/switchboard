@@ -46,3 +46,28 @@ test('Space combined with a modifier is not the push-to-talk path', () => {
 test('non-Space keys are never on the direct-send path', () => {
   assert.equal(shouldSendSpaceDirectly(kd({ key: 'a', keyCode: 65 })), false);
 });
+
+test('the wheel scrolls the history while a CLI has the mouse', () => {
+  const { setupMouseWheel } = require('../public/terminal-manager');
+  let handler;
+  const scrolled = [];
+  const terminal = {
+    rows: 10, element: { clientHeight: 200 }, modes: { mouseTrackingMode: 'any' }, buffer: { active: { type: 'normal' } },
+    attachCustomWheelEventHandler(h) { handler = h; }, scrollLines(n) { scrolled.push(n); },
+  };
+  setupMouseWheel(terminal);
+  let prevented = 0;
+  const wheel = (deltaY, extra) => handler({ deltaY, deltaMode: 0, shiftKey: false, preventDefault() { prevented++; }, ...extra });
+  assert.equal(wheel(-60), false); // three rows of 20px
+  wheel(10); wheel(10); // half a row twice
+  wheel(2, { deltaMode: 1 });
+  assert.deepEqual(scrolled, [-3, 1, 2]);
+  assert.equal(prevented, 4);
+  // Without mouse reporting xterm scrolls by itself.
+  terminal.modes.mouseTrackingMode = 'none';
+  assert.equal(wheel(-60), true);
+  // A fullscreen program gets the wheel, unless Shift is held.
+  terminal.buffer.active.type = 'alternate';
+  assert.deepEqual([wheel(-60), wheel(-60, { shiftKey: true })], [true, false]);
+  assert.equal(scrolled.length, 3);
+});

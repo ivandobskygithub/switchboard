@@ -8,7 +8,7 @@ const { parentPort, workerData } = require('worker_threads');
 const fs = require('fs');
 const path = require('path');
 
-const { emptyState, processChunk, pruneDays, DAY_RETENTION_DAYS } = require('../analytics-aggregator');
+const { CACHE_VERSION, emptyState, processChunk, pruneDays, DAY_RETENTION_DAYS } = require('../analytics-aggregator');
 
 const PROJECTS_DIR = workerData.projectsDir;
 const sessionProfiles = workerData.sessionProfiles || {};
@@ -96,7 +96,7 @@ try {
   parentPort.postMessage({
     ok: true,
     cache: {
-      version: 1,
+      version: CACHE_VERSION,
       lastFullScan: fullScan ? new Date().toISOString() : (prevCache && prevCache.lastFullScan) || new Date().toISOString(),
       lastUpdate: new Date().toISOString(),
       totals: state,

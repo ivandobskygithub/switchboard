@@ -196,3 +196,24 @@ test('ENV_REF_RE matches single $VAR and ${VAR} only', () => {
   assert.doesNotMatch('$', profiles.ENV_REF_RE);
   assert.doesNotMatch('$1FOO', profiles.ENV_REF_RE);
 });
+
+test('saving never destroys a file that could not be read', () => {
+  const fs = require('fs'), path = require('path');
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'sb-prof-'));
+  const before = process.env.SWITCHBOARD_PROFILES;
+  const file = process.env.SWITCHBOARD_PROFILES = path.join(dir, 'profiles.json');
+  const { saveProfiles, loadProfiles } = require('../profiles');
+  const good = { profiles: [{ id: 'a1', name: 'A', env: {} }], defaultProfileId: null };
+  const kept = () => fs.readdirSync(dir).filter(n => n.includes('.unreadable-'));
+  try {
+    saveProfiles(good); saveProfiles(good);
+    assert.equal(kept().length, 0);
+    fs.writeFileSync(file, '{"profiles": [ {"id": "precious"');
+    saveProfiles(good);
+    assert.equal(kept().length, 1);
+    assert.match(fs.readFileSync(path.join(dir, kept()[0]), 'utf8'), /precious/);
+    assert.equal(loadProfiles().profiles.length, 1);
+  } finally {
+    if (before === undefined) delete process.env.SWITCHBOARD_PROFILES; else process.env.SWITCHBOARD_PROFILES = before;
+  }
+});

@@ -574,14 +574,19 @@ class OrchSpawner {
   _roleCfg(run, role) { return run.roles[role] || {}; }
 
   /**
-   * What a role's Claude session may do. Nobody watches its terminal, so by
+   * What a role's session may do. Nobody watches its terminal, so by
    * default nothing may ask: its tools are approved up front and everything
    * else is refused, which the agent sees and works around. The user's own deny
    * rules still win, unlike with bypassPermissions.
    */
   _permissions(roleCfg) {
     const permissionMode = roleCfg.permissionMode || proto.UNATTENDED_MODE;
-    return { permissionMode, allowedTools: permissionMode === proto.UNATTENDED_MODE ? proto.UNATTENDED_TOOLS : undefined };
+    if (permissionMode !== proto.UNATTENDED_MODE) return { permissionMode };
+    return {
+      permissionMode, allowedTools: proto.UNATTENDED_TOOLS,
+      codexApproval: 'never', codexSandbox: 'workspace-write',
+      piTrust: 'no-approve', // or pi asks whether to trust the project's own .pi folder
+    };
   }
 
   // One resolver for the session options of every dispatch path, so policy
@@ -598,6 +603,7 @@ class OrchSpawner {
       profileId: profileId || undefined,
       ...this._permissions(roleCfg),
       initialPrompt: this._command(initialPrompt, harness),
+      promptOnResume: true, // seeded and reworked sessions are resumed, with work to do
       // Claude sessions are titled through their seeded transcript.
       sessionName: harness === 'claude' ? undefined : `${task.id} ${role}: ${task.title}`.replace(/\s+/g, ' ').slice(0, 100),
       appendSystemPrompt: (extraSystemPrompt ? `${base}\n\n${extraSystemPrompt}` : base) || undefined,
@@ -633,8 +639,12 @@ class OrchSpawner {
       slug: run.id,
       text: `**Agent Teams ${role}** — run \`${run.id}\`, task \`${task.id}\`: ${task.title}`,
     });
-    const res = await this.deps.openTerminal(sessionId, cwd, !seeded,
-      this._sessionOptions(projectPath, run, task, role, cwd, initialPrompt, extraSystemPrompt));
+    // The seeded transcript is not indexed yet. Without resumeExisting the app
+    // would start a new session under its id, which claude refuses and exits.
+    const res = await this.deps.openTerminal(sessionId, cwd, !seeded, {
+      ...this._sessionOptions(projectPath, run, task, role, cwd, initialPrompt, extraSystemPrompt),
+      resumeExisting: !!seeded,
+    });
     if (!res || !res.ok) {
       return { ok: false, error: (res && res.error) || 'openTerminal failed' };
     }

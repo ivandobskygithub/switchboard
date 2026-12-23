@@ -41,6 +41,7 @@ function profilesPath() {
     return path.join(app.getPath('userData'), 'profiles.json');
   }
   // The `sb` command runs under plain node: same place, worked out by hand.
+  if (process.env.SWITCHBOARD_DATA_DIR) return path.resolve(process.env.SWITCHBOARD_DATA_DIR, 'electron', 'profiles.json');
   const home = require('os').homedir();
   const base = process.platform === 'win32' ? process.env.APPDATA || path.join(home, 'AppData', 'Roaming')
     : process.platform === 'darwin' ? path.join(home, 'Library', 'Application Support')
@@ -92,9 +93,24 @@ function loadProfiles() {
   }
 }
 
+/**
+ * What cannot be read loads as nothing, so saving would replace it for good:
+ * keep a copy of a damaged file, or of one with entries this version rejects.
+ */
+function keepUnreadable(target) {
+  let raw;
+  try { raw = fs.readFileSync(target, 'utf8'); } catch { return; }
+  try {
+    const { profiles } = JSON.parse(raw);
+    if (Array.isArray(profiles) && profiles.length <= MAX_PROFILES && profiles.every(isValidProfile)) return;
+  } catch {}
+  fs.writeFileSync(`${target}.unreadable-${Date.now()}`, raw, { mode: 0o600 });
+}
+
 function saveProfiles(state) {
   const target = profilesPath();
   fs.mkdirSync(path.dirname(target), { recursive: true });
+  keepUnreadable(target);
   const tmp = target + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
   fs.renameSync(tmp, target);
@@ -122,6 +138,17 @@ function resolveEnv(envMap, processEnv) {
     }
   }
   return out;
+}
+
+/**
+ * An environment with a target's variables in it, and a note of what they
+ * replaced so that delegated work can start from the original (pty-env.js).
+ */
+function withTargetEnv(base, target, refs = base) {
+  const resolved = resolveEnv(target?.env || {}, refs);
+  if (!Object.keys(resolved).length) return { env: { ...base }, resolved };
+  const saved = Object.fromEntries(Object.keys(resolved).map(k => [k, base[k] ?? null]));
+  return { env: { ...base, ...resolved, SWITCHBOARD_HOST_ENV: JSON.stringify(saved) }, resolved };
 }
 
 function getProfileById(id) {
@@ -194,6 +221,7 @@ module.exports = {
   loadProfiles,
   saveProfiles,
   resolveEnv,
+  withTargetEnv,
   getProfileById,
   getDefaultProfile,
   pickProfileForSession,

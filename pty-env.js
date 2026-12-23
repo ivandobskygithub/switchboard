@@ -24,7 +24,24 @@ const PARENT_SESSION_VARS = /^(?:CLAUDECODE|CLAUDE_CODE_(?:ENTRYPOINT|SSE_PORT|S
 
 const LOCALE_VARS = ['LC_ALL', 'LC_CTYPE', 'LANG'];
 
-function buildPtyEnv(sourceEnv) {
+/**
+ * Undo what a launch target changed in the environment of the session we were
+ * started from. An agent on DeepSeek that delegates to Opus must not send that
+ * work to DeepSeek as well. `withTargetEnv` in profiles.js leaves the note.
+ */
+function withoutTargetEnv(sourceEnv) {
+  if (!sourceEnv.SWITCHBOARD_HOST_ENV) return sourceEnv;
+  const { SWITCHBOARD_HOST_ENV: note, ...env } = sourceEnv;
+  let saved;
+  try { saved = JSON.parse(note); } catch { return env; }
+  for (const [key, value] of Object.entries(saved || {})) {
+    if (typeof value === 'string') env[key] = value; else delete env[key];
+  }
+  return env;
+}
+
+function buildPtyEnv(givenEnv) {
+  const sourceEnv = withoutTargetEnv(givenEnv);
   const env = Object.fromEntries(
     Object.entries(sourceEnv).filter(([k]) =>
       !k.startsWith('ELECTRON_') &&

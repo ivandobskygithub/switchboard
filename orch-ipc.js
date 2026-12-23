@@ -222,6 +222,8 @@ function init(log, deps) {
 
     const masterCfg = run.roles.master || {};
     const res = await deps.openTerminal(masterSessionId, resolved, !seeded, {
+      resumeExisting: !!seeded, // see OrchSpawner._spawnSession
+      promptOnResume: true,
       profileId: masterCfg.profileId || undefined,
       permissionMode: masterCfg.permissionMode || 'acceptEdits',
       initialPrompt: tpl.commandFor(tpl.masterBootPrompt(run), masterHarness),

@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { shouldStartFresh } = require('../session-launch');
 const proto = require('../orch-protocol');
 const { OrchWatcher } = require('../orch-watcher');
 const { OrchSpawner } = require('../orch-spawner');
@@ -69,6 +70,8 @@ test('ready leaf task gets a worker session and moves to in_progress', async () 
     const call = calls.openTerminal[0];
     assert.equal(call.cwd, project); // isolation none
     assert.equal(call.isNew, false); // seeded jsonl → resume
+    // The app must really resume it: starting anew under a used id kills claude.
+    assert.equal(shouldStartFresh({ isNew: call.isNew, isPlainTerminal: false, hasCachedSession: false, resumeExisting: call.opts.resumeExisting }), false);
     assert.equal(call.opts.profileId, 'deepseek');
     // Unattended: nothing may ask, so its tools are approved up front.
     assert.equal(call.opts.permissionMode, 'dontAsk');
@@ -306,4 +309,25 @@ test('a role keeps a valid permission mode and drops an invalid one', () => {
   const { run } = proto.createRun(tmpProject(), { title: 'x', roles: { ...ROLES, worker: { permissionMode: 'bypassPermissions' }, reviewer: { permissionMode: 'rm -rf' } } });
   assert.equal(run.roles.worker.permissionMode, 'bypassPermissions');
   assert.equal(run.roles.reviewer.permissionMode, undefined);
+});
+
+test('a resumed worker is given its task on every CLI', () => {
+  const { getHarness } = require('../harnesses');
+  for (const id of ['claude', 'codex', 'pi']) {
+    const args = (options) => getHarness(id).buildLaunchArgs({ sessionId: 's-1', isNew: false, options: { initialPrompt: '/sb-work r T-1', ...options } });
+    assert.equal(args({ promptOnResume: true }).at(-1), '/sb-work r T-1', id);
+    assert.ok(!args({}).includes('/sb-work r T-1'), id); // an ordinary resume stays quiet
+  }
+});
+
+test('by default no CLI may stop a worker with a question; a chosen mode is kept', () => {
+  const spawner = new OrchSpawner({ watcher: new OrchWatcher(), deps: {} });
+  const o = spawner._permissions({});
+  assert.deepEqual([o.permissionMode, o.codexApproval, o.codexSandbox, o.piTrust], ['dontAsk', 'never', 'workspace-write', 'no-approve']);
+  assert.deepEqual(spawner._permissions({ permissionMode: 'acceptEdits' }), { permissionMode: 'acceptEdits' });
+  const { getHarness } = require('../harnesses');
+  const args = (id) => getHarness(id).buildLaunchArgs({ sessionId: 's', isNew: true, options: { ...o, addDirs: '/d' } }).join(' ');
+  assert.match(args('claude'), /--allowedTools Bash,.*--permission-mode dontAsk/);
+  assert.match(args('codex'), /--sandbox workspace-write --ask-for-approval never.*--add-dir \/d/);
+  assert.match(args('pi'), /--no-approve/);
 });

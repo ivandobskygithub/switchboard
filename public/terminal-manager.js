@@ -157,16 +157,22 @@ function setupTerminalKeyBindings(terminal, container, getSessionId, { onFind } 
 // scroll up through history with the wheel. The scrollbar thumb still drags (it's a
 // plain DOM element), which is why scrolling only "sometimes" works.
 //
-// attachCustomWheelEventHandler runs before both of xterm's wheel listeners.
-// Returning false stops xterm from forwarding the wheel (and from cancelling the
-// event), letting the native scrollback scroll run again.
+// In that mode xterm 6 also switches its own wheel scrolling off, so returning
+// false from the handler is not enough: we scroll the history ourselves.
 //   - Normal screen: always scroll local scrollback, even when the CLI grabs the mouse.
 //   - Alternate screen (fullscreen TUI): no local scrollback exists, so let the program
-//     handle the wheel for its own scrolling — unless Shift is held (force-scroll override).
+//     handle the wheel for its own scrolling, unless Shift is held.
 function setupMouseWheel(terminal) {
+  let rest = 0; // a trackpad sends fractions of a line
   terminal.attachCustomWheelEventHandler((ev) => {
-    if (ev.shiftKey) return false;
-    if (terminal.buffer.active.type === 'alternate') return true;
+    if (terminal.buffer.active.type === 'alternate') return !ev.shiftKey;
+    if (terminal.modes.mouseTrackingMode === 'none') return true;
+    const rowHeight = (terminal.element?.clientHeight || 0) / terminal.rows || 17;
+    rest += ev.deltaMode === 1 ? ev.deltaY : ev.deltaMode === 2 ? ev.deltaY * terminal.rows : ev.deltaY / rowHeight;
+    const lines = Math.trunc(rest);
+    rest -= lines;
+    if (lines) terminal.scrollLines(lines);
+    ev.preventDefault();
     return false;
   });
 }
@@ -746,7 +752,7 @@ function setupDragAndDrop(container, getSessionId) {
 // browser, where this file is loaded as a plain <script> and `module` is undefined.
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
-    isImeComposing, shouldSendSpaceDirectly, decodeOsc52Payload, wasIntentionalExit,
+    isImeComposing, shouldSendSpaceDirectly, decodeOsc52Payload, wasIntentionalExit, setupMouseWheel,
     terminalBufferText, restoredTerminalHistoryAnsi,
     persistedTerminalRecord, parsePersistedTerminalSessions, forgetTerminalHistory,
   };

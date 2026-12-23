@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS links (
   native_id TEXT NOT NULL, harness TEXT NOT NULL,
   session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
   target_id TEXT, seq INTEGER NOT NULL, created_at TEXT NOT NULL,
+  picked INTEGER NOT NULL DEFAULT 1,
   PRIMARY KEY (native_id, harness)
 );
 CREATE INDEX IF NOT EXISTS links_session ON links(session_id, seq);
@@ -66,8 +67,15 @@ function openDatabase(file) {
   try { ({ DatabaseSync } = require('node:sqlite')); } finally { process.emitWarning = emit; }
   if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
-  db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
-  db.exec(SCHEMA);
+  try {
+    db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+    db.exec(SCHEMA);
+    // A store made before the column existed.
+    if (!db.prepare('PRAGMA table_info(links)').all().some(c => c.name === 'picked')) db.exec('ALTER TABLE links ADD COLUMN picked INTEGER NOT NULL DEFAULT 1');
+  } catch (err) {
+    db.close(); // or the file could not be moved aside on Windows
+    throw err;
+  }
   return db;
 }
 
@@ -138,12 +146,16 @@ class SessionStore {
     return this.sql('SELECT * FROM sessions WHERE parent_id = ? ORDER BY created_at').all(id).map(fromRow);
   }
 
-  /** Attach a native transcript. The latest link is where the session continues. */
-  link(id, { harness, nativeId, targetId = null }) {
-    this.sql(`INSERT INTO links (native_id, harness, session_id, target_id, seq, created_at)
-      VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM links WHERE session_id = ?), ?)
-      ON CONFLICT(native_id, harness) DO UPDATE SET target_id = excluded.target_id`)
-      .run(nativeId, harness, id, targetId, id, new Date().toISOString());
+  /**
+   * Attach a native transcript, or make a known one the latest again. The
+   * latest link is where the session continues. `picked` is false when the
+   * target was only the default, not somebody's choice.
+   */
+  link(id, { harness, nativeId, targetId = null, picked = true }) {
+    this.sql(`INSERT INTO links (native_id, harness, session_id, target_id, seq, created_at, picked)
+      VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM links WHERE session_id = ?), ?, ?)
+      ON CONFLICT(native_id, harness) DO UPDATE SET target_id = excluded.target_id, seq = excluded.seq, picked = excluded.picked`)
+      .run(nativeId, harness, id, targetId, id, new Date().toISOString(), picked ? 1 : 0);
   }
 
   /** The session behind a native transcript. */
@@ -177,16 +189,19 @@ class SessionStore {
   recordLaunch(nativeId, fields, { continues } = {}) {
     return this.transaction(() => {
       const known = this.byNative(nativeId) || (continues && this.byNative(continues));
-      const { harness, targetId = null } = fields;
+      const { harness, targetId = null, picked = true } = fields;
       let id;
       if (known) {
         const patch = { harness, targetId, pid: fields.pid, model: fields.model ?? null, state: 'running', error: null };
+        // The app runs it now. `sb stop` kills the process of a delegate, which
+        // from here on would be the app itself.
+        if (known.kind === 'delegate') patch.kind = 'interactive';
         id = this.update(known.id, patch).id;
       } else {
         id = this.create(fields).id;
         if (continues) this.link(id, { harness: fields.continuesHarness || harness, nativeId: continues });
       }
-      this.link(id, { harness, nativeId, targetId });
+      this.link(id, { harness, nativeId, targetId, picked });
       return this.get(id);
     });
   }
@@ -213,6 +228,12 @@ class SessionStore {
   /** native id → target id, for the sidebar's badges. */
   targetsByNative() {
     return Object.fromEntries(this.sql('SELECT native_id, target_id FROM links WHERE target_id IS NOT NULL').all().map(r => [r.native_id, r.target_id]));
+  }
+
+  /** The target a transcript last ran on: { id, picked }, or null. */
+  lastTarget(nativeId) {
+    const row = this.sql('SELECT target_id AS id, picked FROM links WHERE native_id = ? AND target_id IS NOT NULL').get(this.currentNative(nativeId));
+    return row ? { id: row.id, picked: !!row.picked } : null;
   }
 
   setTarget(nativeId, targetId) {

@@ -80,6 +80,7 @@ test('orch:create-run scaffolds, installs the agent pack and spawns the master',
     assert.equal(calls.openTerminal.length, 1);
     const [sessionId, cwd, isNew, opts] = calls.openTerminal[0];
     assert.equal(sessionId, res.masterSessionId);
+    assert.deepEqual([isNew, opts.resumeExisting], [false, true]);
     assert.equal(cwd, project);
     assert.equal(isNew, false); // seeded JSONL → resume
     assert.equal(opts.profileId, 'anthropic');

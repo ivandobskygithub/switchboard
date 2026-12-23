@@ -8,7 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
-const { runAgent, killTree } = require('./agent-runner');
+const { runAgent, killTree, onEnd } = require('./agent-runner');
 const { harnessOf } = require('./launch-targets');
 const { resolveShell, isWslShell } = require('./shell-profiles');
 const { childArgs } = require('./launch-command');
@@ -30,7 +30,7 @@ async function delegate({ store, target, prompt, cwd, projectPath, resumeId = nu
   let session = resumeId ? store.get(resumeId) : null;
   const native = session?.links.at(-1);
   if (session && native?.harness !== harness) return { ok: false, text: '', error: `session ${resumeId} ran on ${native?.harness || 'nothing yet'} and cannot continue on ${harness}` };
-  const fields = { harness, targetId: target.id, model: target.model || null, state: 'running', error: null, pid: process.pid };
+  const fields = { kind: 'delegate', harness, targetId: target.id, model: target.model || null, state: 'running', error: null, pid: process.pid };
   session = session ? store.update(session.id, fields) : store.create({
     ...fields, kind: 'delegate', title: title || prompt.trim().split('\n')[0].slice(0, 100),
     projectPath: projectPath || cwd, cwd, parentId,
@@ -75,13 +75,11 @@ function runCheck(command, cwd, { timeoutMs = 600_000, signal, env = process.env
     signal?.addEventListener('abort', onAbort, { once: true });
     child.stdout.on('data', add);
     child.stderr.on('data', add);
-    const done = (code, error) => {
+    onEnd(child, (code, error) => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
       resolve({ ok: code === 0 && !stopped, code, output: [output.trim(), stopped || error].filter(Boolean).join('\n') });
-    };
-    child.on('error', err => done(null, err.message));
-    child.on('close', code => done(code));
+    });
   });
 }
 
@@ -169,6 +167,47 @@ async function workingDiff(cwd) {
   return r.stdout.length > DIFF_KEEP ? `${r.stdout.slice(0, DIFF_KEEP)}\n[… diff cut, read the files for the rest …]` : r.stdout;
 }
 
+// A reviewer that fixes things itself would get its edits committed unchecked.
+const READ_ONLY = {
+  permissionMode: 'dontAsk', allowedTools: 'Read,Glob,Grep', disallowedTools: 'Edit,Write,NotebookEdit',
+  codexSandbox: 'read-only', piTools: 'read,grep,find,ls',
+};
+
+/** Paths with uncommitted changes, relative to the repository's root. */
+async function changedPaths(cwd) {
+  const top = await wt.git(cwd, ['rev-parse', '--show-toplevel']);
+  const r = top.ok ? await wt.git(cwd, ['status', '--porcelain', '-z', '-uall']) : top;
+  if (!r.ok) return { ok: false, error: r.error };
+  const parts = r.stdout.split('\0').filter(Boolean);
+  const paths = [];
+  for (let i = 0; i < parts.length; i++) {
+    paths.push(parts[i].slice(3));
+    if (/^[RC]/.test(parts[i])) paths.push(parts[++i]); // followed by the old name
+  }
+  return { ok: true, paths, root: path.resolve(top.stdout.trim()) };
+}
+
+/** The todo file as git names it, or null when it is outside the repository. */
+function listedAs(root, file) {
+  const real = (p) => { try { return fs.realpathSync.native(p); } catch { return p; } };
+  const rel = path.relative(real(root), real(file));
+  return rel.startsWith('..') || path.isAbsolute(rel) ? null : rel.replace(/\\/g, '/');
+}
+
+/** Put a failed item's changes into a named stash; the list itself stays. */
+async function setAside(cwd, file, title) {
+  const changed = await changedPaths(cwd);
+  if (!changed.ok) return changed;
+  const listed = listedAs(changed.root, file);
+  if (!changed.paths.some(p => p !== listed)) return { ok: true };
+  const scope = ['--', ':/', ...(listed ? [`:(top,exclude,literal)${listed}`] : [])];
+  // Entries that are only marked as intended make git refuse to stash.
+  const added = await wt.git(cwd, ['add', '--all', ...scope]);
+  if (!added.ok) return added;
+  const r = await wt.git(cwd, ['stash', 'push', '-m', `switchboard failed item: ${title.slice(0, 100)}`, ...scope]);
+  return { ok: r.ok, error: r.error, stashed: r.ok };
+}
+
 /**
  * Work through the open items of a todo file.
  *
@@ -186,10 +225,10 @@ async function runTodo({
   const base = { store, cwd, projectPath, parentId, options, timeoutMs, signal, env, onActivity, runner };
 
   if (commit) {
-    const status = await wt.git(cwd, ['status', '--porcelain']);
+    const status = await changedPaths(cwd);
     if (!status.ok) return { ok: false, error: `cannot commit: ${status.error}`, results };
-    const listed = path.relative(cwd, file).replace(/\\/g, '/');
-    const dirty = status.stdout.split('\n').filter(l => l && l.slice(3).replace(/"/g, '') !== listed);
+    const listed = listedAs(status.root, file);
+    const dirty = status.paths.filter(p => p !== listed);
     // The commits would sweep up work that is not the agent's.
     if (dirty.length) return { ok: false, error: 'the working tree has uncommitted changes; commit them first or use --worktree', results };
   }
@@ -225,7 +264,7 @@ async function runTodo({
       if (reviewTarget) {
         const diff = await workingDiff(cwd);
         log(`  reviewing on ${reviewTarget.name}`);
-        const review = await delegate({ ...base, target: reviewTarget, prompt: reviewPrompt({ item, diff: diff || '(no difference found)' }), title: `Review: ${item.title}` });
+        const review = await delegate({ ...base, options: { ...options, ...READ_ONLY }, target: reviewTarget, prompt: reviewPrompt({ item, diff: diff || '(no difference found)' }), title: `Review: ${item.title}` });
         const verdicts = [...(review.text || '').matchAll(/VERDICT:\W*(APPROVED|CHANGES)/g)];
         if (!review.ok || !verdicts.length) { entry.error = `review gave no verdict${review.error ? `: ${review.error}` : ''}`; break; }
         if (verdicts.at(-1)[1] === 'CHANGES') {
@@ -246,6 +285,12 @@ async function runTodo({
         const committed = await wt.git(cwd, ['commit', '-m', item.title.slice(0, 200), '-m', `Done by ${target.name} via Switchboard.`]);
         if (!committed.ok) { entry.ok = false; entry.error = `commit failed: ${committed.error}`; }
       }
+    }
+    // Left in place, a failed item's changes would end up in the next commit.
+    if (!entry.ok && commit && keepGoing) {
+      const aside = await setAside(cwd, file, item.title);
+      if (!aside.ok) { log(`  failed: ${entry.error}`); entry.error += `; its changes could not be set aside: ${aside.error}`; break; }
+      if (aside.stashed) entry.error += '; its changes are in git stash';
     }
     log(entry.ok ? '  done' : `  failed: ${entry.error}`);
     if (!entry.ok && !keepGoing) break;

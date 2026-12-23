@@ -12,6 +12,7 @@ const { isSafeExternalUrl } = require('./url-guard');
 const branding = require('./branding');
 const profilesModule = require('./profiles');
 const appStore = require('./app-store');
+const { refreshUsage } = appStore;
 const agentAssets = require('./agent-assets');
 const { resolveLaunch, applyTarget, isLocal: isLocalTarget } = require('./launch-targets');
 const { buildCommand, ptyArgs, spoolPrompts, cleanSpool } = require('./launch-command');
@@ -1531,19 +1532,17 @@ async function openTerminalImpl(sessionId, projectPath, isNew, sessionOptions) {
   // the transcript is full of that model's work.
   let runtimeId = null;
   let target = null;
+  let targetPicked = false;
   if (!isPlainTerminal) {
     const { profiles, defaultProfileId } = profilesModule.loadProfiles();
     const recorded = startFresh && !sessionOptions?.forkFrom ? null
       : cachedSession?.runtime || (sessionOptions?.forkFrom && getCachedSession(sessionOptions.forkFrom)?.runtime) || null;
-    let profileId = sessionOptions?.profileId;
-    if (!profileId) {
-      const last = appStore.attempt(s => s.targetsByNative()[sessionOptions?.forkFrom || sessionId]);
-      if (last && profiles.some(p => p.id === last && (!recorded || (p.harness || DEFAULT_HARNESS) === recorded))) profileId = last;
-    }
-    const launch = resolveLaunch({ profileId, runtime: sessionOptions?.runtime, recorded, profiles, defaultProfileId });
+    const recalled = appStore.attempt(s => s.lastTarget(sessionOptions?.forkFrom || sessionId));
+    const launch = resolveLaunch({ profileId: sessionOptions?.profileId, runtime: sessionOptions?.runtime, recorded, profiles, defaultProfileId, recalled });
     if (!launch.ok) return launch;
     runtimeId = launch.runtime;
     target = launch.profile;
+    targetPicked = launch.picked;
     sessionOptions = applyTarget(sessionOptions, target, { picked: launch.picked });
   }
   const harness = runtimeId ? getHarness(runtimeId) : null;
@@ -1676,8 +1675,8 @@ async function openTerminalImpl(sessionId, projectPath, isNew, sessionOptions) {
       // Apply the launch target's env. Its values override the base env. Refs like "$DEEPSEEK_API_KEY" resolve against
       // the host process env; unresolved refs are dropped (not passed through literally).
       if (target) {
-        const resolved = profilesModule.resolveEnv(target.env);
-        Object.assign(ptyEnv, resolved);
+        const { env, resolved } = profilesModule.withTargetEnv(ptyEnv, target, process.env);
+        ptyEnv = env;
         const dropped = Object.keys(target.env).filter(k => !(k in resolved));
         log.info(`[profiles] Applied "${target.name}" (${target.id}): ${Object.keys(resolved).length} var(s)${dropped.length ? `, ${dropped.length} unresolved ref(s) dropped: ${dropped.join(',')}` : ''}`);
       }
@@ -1744,7 +1743,7 @@ async function openTerminalImpl(sessionId, projectPath, isNew, sessionOptions) {
   if (!isPlainTerminal) {
     const orch = sessionOptions?.orchestration || null;
     appStore.attempt(s => s.recordLaunch(sessionId, {
-      harness: runtimeId, targetId: target?.id || null, model: target?.model || null,
+      harness: runtimeId, targetId: target?.id || null, picked: targetPicked, model: target?.model || null,
       title: sessionOptions?.sessionName || null, projectPath, cwd: projectPath,
       kind: orch ? 'team' : sessionOptions?.scheduleId ? 'schedule' : 'interactive',
       role: orch?.role, runId: orch?.runId, taskId: orch?.taskId, scheduleId: sessionOptions?.scheduleId,
@@ -1942,12 +1941,7 @@ async function openTerminalImpl(sessionId, projectPath, isNew, sessionOptions) {
     if (!isPlainTerminal) {
       appStore.attempt(s => {
         const record = s.recordExit(realId, { exitCode, stopped: stopRequested || appIsQuitting || !!signal });
-        const file = record && !appIsQuitting && harness.findTranscript(realId, [projectPath]);
-        // Reading a huge transcript would freeze the window for a second.
-        if (file && fs.statSync(file).size < 32 * 1024 * 1024) {
-          const { inputTokens, outputTokens, cacheTokens, found } = harness.readUsage(file);
-          if (found) s.update(record.id, { inputTokens, outputTokens, cacheTokens });
-        }
+        if (record && !appIsQuitting) refreshUsage(s, record, getHarness);
       });
     }
     if (!appIsQuitting && mainWindow && !mainWindow.isDestroyed()) {
